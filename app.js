@@ -233,6 +233,11 @@
       ? a.watch.map((l) => h('a', { class: 'btn', href: safeUrl(l.url), target: '_blank', rel: 'noopener noreferrer' }, l.site, icon('ext')))
       : [h('span', { class: 'muted' }, "Aucune plateforme officielle n'est indiquée pour cet animé.")];
 
+    const REL = { PREQUEL: 'Avant', PARENT: 'Série principale', SEQUEL: 'Après', SIDE_STORY: 'Histoire parallèle', SPIN_OFF: 'Dérivé' };
+    const seasons = (a.related || []).length
+      ? h('div', { class: 'stack', style: 'gap:8px' }, h('h2', { style: 'font-size:18px' }, 'Saisons et suites'),
+        h('div', { class: 'row' }, a.related.map((r) => h('a', { class: 'btn', href: '#/anime/' + r.id }, (REL[r.relation] || '') + ' : ' + r.title + (r.year ? ' (' + r.year + ')' : '')))))
+      : null;
     const favMsg = h('div', { class: 'alert', role: 'alert' });
     const favBtn = h('button', { class: 'btn', type: 'button' });
     function paintFav() { favBtn.textContent = state.favIds.has(a.id) ? 'Dans ma liste ✓' : 'Ajouter à ma liste'; favBtn.setAttribute('aria-pressed', String(state.favIds.has(a.id))); }
@@ -269,9 +274,9 @@
           h('div', { class: 'row', style: 'gap:8px' }, pills),
           h('p', { class: 'desc' }, a.description || 'Pas de résumé disponible.'),
           a.nextEpisode ? h('div', { class: 'muted' }, 'Prochain épisode (n°' + a.nextEpisode.episode + ') : ' + new Date(a.nextEpisode.airingAt * 1000).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' })) : null,
-          h('div', { class: 'row' }, favBtn), favMsg,
+          h('div', { class: 'row' }, favBtn), favMsg, seasons,
           h('div', { class: 'stack', style: 'gap:8px' }, h('h2', { style: 'font-size:18px' }, 'Où regarder'), h('div', { class: 'row' }, links),
-            h('div', { class: 'muted', style: 'font-size:12px' }, 'Liens vers les plateformes officielles. Wesh ne diffuse pas les épisodes : chacun les regarde sur sa plateforme, et le salon garde tout le monde au même moment.')),
+            h('div', { class: 'muted', style: 'font-size:12px' }, 'Liens vers les plateformes officielles. YouTube propose souvent des extraits ou bandes-annonces, pas l’animé complet. Wesh ne diffuse pas les épisodes : chacun les regarde sur sa plateforme, et le salon garde tout le monde au même moment.')),
           total ? h('div', { class: 'row' }, h('a', { class: 'btn primary', href: '#/salon/' + a.id + '-1' }, icon('play'), 'Ouvrir un salon (épisode 1)'))
             : h('form', { class: 'row', onsubmit: (e) => { e.preventDefault(); location.hash = '#/salon/' + a.id + '-' + Math.max(1, Math.min(99999, parseInt(epNum.value, 10) || 1)); } },
               h('label', { class: 'muted' }, 'Épisode '), epNum, h('button', { class: 'btn primary', type: 'submit' }, icon('play'), 'Ouvrir un salon')))),

@@ -211,6 +211,13 @@ function toDetail(m) {
     if (seen.has(k)) return;
     seen.add(k); links.push({ site: l.site, url: l.url, language: l.language || null });
   });
+  links.sort((a, b) => (/youtube/i.test(a.site) ? 1 : 0) - (/youtube/i.test(b.site) ? 1 : 0));
+  const ORDER = { PREQUEL: 0, PARENT: 1, SEQUEL: 2, SIDE_STORY: 3, SPIN_OFF: 4 };
+  const related = ((m.relations && m.relations.edges) || [])
+    .filter((e) => e.node && e.node.type === 'ANIME' && e.relationType in ORDER)
+    .sort((a, b) => ORDER[a.relationType] - ORDER[b.relationType] || (a.node.seasonYear || 0) - (b.node.seasonYear || 0))
+    .slice(0, 12)
+    .map((e) => ({ id: e.node.id, title: titleOf(e.node), year: e.node.seasonYear || null, format: e.node.format || null, relation: e.relationType }));
   const total = m.episodes || (m.nextAiringEpisode ? m.nextAiringEpisode.episode - 1 : 0) || (m.streamingEpisodes || []).length || 0;
   return Object.assign(toCard(m), {
     romaji: (m.title && m.title.romaji) || null, native: (m.title && m.title.native) || null, banner: m.bannerImage || null,
@@ -219,7 +226,8 @@ function toDetail(m) {
     studio: m.studios && m.studios.nodes && m.studios.nodes[0] ? m.studios.nodes[0].name : null,
     totalEpisodes: total,
     nextEpisode: m.nextAiringEpisode ? { episode: m.nextAiringEpisode.episode, airingAt: m.nextAiringEpisode.airingAt } : null,
-    watch: links
+    watch: links,
+    related
   });
 }
 const LIST_QUERY = `query ($page: Int, $perPage: Int, $search: String, $genre: String, $sort: [MediaSort]) {
@@ -238,6 +246,7 @@ const DETAIL_QUERY = `query ($id: Int) {
     nextAiringEpisode { episode airingAt }
     externalLinks { site url type language }
     streamingEpisodes { title }
+    relations { edges { relationType node { id type format seasonYear title { romaji english native } } } }
   }
 }`;
 async function listAnime(url) {
