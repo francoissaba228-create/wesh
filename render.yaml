@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: wesh
+    runtime: node
+    plan: free
+    buildCommand: echo "rien à construire"
+    startCommand: node server.js
+    healthCheckPath: /healthz
+    envVars:
+      - key: WESH_ADMINS
+        sync: false
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false

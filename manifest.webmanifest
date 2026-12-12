@@ -1,0 +1,11 @@
+{
+  "name": "Wesh",
+  "short_name": "Wesh",
+  "description": "Regarde des animés avec ta communauté et discute en direct.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0E0C18",
+  "theme_color": "#0E0C18",
+  "lang": "fr",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

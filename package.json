@@ -1,0 +1,8 @@
+{
+  "name": "wesh",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Wesh : regarder des animés ensemble, avec une communauté",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" }
+}
