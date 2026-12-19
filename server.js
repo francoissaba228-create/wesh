@@ -16,6 +16,10 @@ const PORT = process.env.PORT || 3000;
 const ANILIST_URL = process.env.ANILIST_URL || 'https://graphql.anilist.co';
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 // Pseudos administrateurs, séparés par des virgules. Sans valeur, le premier compte créé est administrateur.
+// Code de secours du propriétaire : défini par toi dans Render (WESH_RECOVERY_CODE, 16 caractères ou plus).
+// Il permet de redonner un mot de passe à un compte administrateur. Retire la variable une fois le problème réglé.
+const RECOVERY_CODE = String(process.env.WESH_RECOVERY_CODE || '');
+const RECOVERY_ON = RECOVERY_CODE.length >= 16;
 const ADMINS = new Set(String(process.env.WESH_ADMINS || '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean));
 
 const MIME = {
@@ -193,10 +197,14 @@ function publicUser(u) {
   const weekAgo = Date.now() - 7 * DAY;
   return {
     id: u.id, username: u.username, bio: u.bio || '', plan, premiumUntil: plan === 'premium' ? u.premiumUntil || null : null,
-    isAdmin: isAdmin(u), favorites: u.favorites.length, limits: LIMITS[plan],
+    isAdmin: isAdmin(u), favorites: u.favorites.length, limits: LIMITS[plan], mustChange: u.mustChange === true,
     roomsThisWeek: u.roomsCreated.filter((t) => t > weekAgo).length, createdAt: u.createdAt
   };
 }
+const TEMP_ALPHABET = 'abcdefghjkmnpqrstuvwxyz23456789';
+function tempPassword() { let o = ''; for (let i = 0; i < 10; i++) o += TEMP_ALPHABET[crypto.randomInt(TEMP_ALPHABET.length)]; return o; }
+function revokeSessions(uid, keepHash) { for (const k of Object.keys(db.sessions)) if (db.sessions[k].uid === uid && k !== keepHash) delete db.sessions[k]; }
+async function setPassword(user, pw) { const { salt, hash } = await hashPassword(pw); user.salt = salt; user.hash = hash; delete user.mustChange; }
 function userByName(name) { const id = db.names[String(name).toLowerCase()]; return id ? db.users[id] : null; }
 
 function cookies(req) {
@@ -420,6 +428,23 @@ async function handleApi(req, res, url) {
     return json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': startSession(req, res, user) });
   }
 
+  // Récupération du propriétaire : il prouve qu'il contrôle Render en donnant le code qu'il y a lui-même défini.
+  if (method === 'POST' && p === '/api/auth/recover-owner') {
+    if (!RECOVERY_ON) return fail(res, 403, "La récupération n'est pas activée. Ajoute la variable WESH_RECOVERY_CODE (16 caractères ou plus) dans Render.");
+    if (!allow('recover:' + ipOf(req), 5, 3600000) || !allow('recover:all', 20, 3600000)) return fail(res, 429, 'Trop d\'essais. Réessaie plus tard.');
+    const b = await readBody(req);
+    const password = String(b.password || '');
+    if (password.length < 8 || password.length > 100) return fail(res, 400, 'Le nouveau mot de passe doit contenir au moins 8 caractères.');
+    const a = crypto.createHash('sha256').update(String(b.code || '')).digest(), c = crypto.createHash('sha256').update(RECOVERY_CODE).digest();
+    const user = userByName(String(b.username || '').trim());
+    if (!crypto.timingSafeEqual(a, c) || !user || !isAdmin(user)) return fail(res, 401, 'Pseudo administrateur ou code incorrect.');
+    await setPassword(user, password);
+    revokeSessions(user.id);
+    const cookie = startSession(req, res, user);
+    save();
+    return json(res, 200, { user: publicUser(user) }, { 'Set-Cookie': cookie });
+  }
+
   if (method === 'POST' && p === '/api/auth/logout') {
     const token = cookies(req).wesh;
     if (token) { delete db.sessions[sha(token)]; save(); }
@@ -442,6 +467,19 @@ async function handleApi(req, res, url) {
   if (p === '/api/me' && method === 'PATCH') {
     const b = await readBody(req);
     if (typeof b.bio === 'string') me.bio = clean(b.bio, 160);
+    save();
+    return json(res, 200, { user: publicUser(me) });
+  }
+
+  if (p === '/api/me/password' && method === 'POST') {
+    if (!allow('pw:' + me.id, 8, 600000)) return fail(res, 429, 'Trop d\'essais. Réessaie dans quelques minutes.');
+    const b = await readBody(req);
+    const password = String(b.password || '');
+    if (password.length < 8 || password.length > 100) return fail(res, 400, 'Le nouveau mot de passe doit contenir au moins 8 caractères.');
+    if (!(await checkPassword(me, String(b.current || '').slice(0, 100)))) return fail(res, 401, 'Mot de passe actuel incorrect.');
+    await setPassword(me, password);
+    const keep = sha(cookies(req).wesh || '');
+    revokeSessions(me.id, keep);
     save();
     return json(res, 200, { user: publicUser(me) });
   }
@@ -612,6 +650,20 @@ async function handleApi(req, res, url) {
       db.requests.forEach((r) => { if (r.uid === user.id && r.status === 'open') r.status = 'done'; });
       save();
       return json(res, 200, { user: publicUser(user) });
+    }
+    // Mot de passe oublié d'un membre : l'administrateur lui donne un mot de passe temporaire (affiché une seule fois).
+    if (p === '/api/admin/reset-password' && method === 'POST') {
+      if (!allow('reset:' + me.id, 10, 600000)) return fail(res, 429, 'Doucement');
+      const b = await readBody(req);
+      const user = userByName(String(b.username || '').trim());
+      if (!user) return fail(res, 404, 'Pseudo introuvable');
+      if (isAdmin(user)) return fail(res, 403, 'Un administrateur ne peut pas être réinitialisé ici. Utilise le code de secours du propriétaire.');
+      const temp = tempPassword();
+      await setPassword(user, temp);
+      user.mustChange = true;
+      revokeSessions(user.id);
+      save();
+      return json(res, 200, { username: user.username, temporaryPassword: temp });
     }
   }
 

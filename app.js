@@ -105,7 +105,8 @@
       h('div', { class: 'field' }, h('label', { for: 'f-user' }, 'Pseudo'), user, isNew ? h('span', { class: 'hint' }, '3 à 20 caractères : lettres, chiffres, point, tiret.') : null),
       h('div', { class: 'field' }, h('label', { for: 'f-pass' }, 'Mot de passe'), pass, isNew ? h('span', { class: 'hint' }, 'Au moins 8 caractères.') : null),
       err, submit,
-      h('a', { class: 'btn', href: isNew ? '#/connexion' : '#/inscription' }, isNew ? 'J\'ai déjà un compte' : 'Créer un compte'));
+      h('a', { class: 'btn', href: isNew ? '#/connexion' : '#/inscription' }, isNew ? 'J\'ai déjà un compte' : 'Créer un compte'),
+      isNew ? null : h('a', { class: 'btn', href: '#/mot-de-passe-oublie' }, 'Mot de passe oublié ?'));
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       err.textContent = '';
@@ -431,6 +432,18 @@
       e.preventDefault();
       try { state.me = (await api('/api/me', 'PATCH', { bio: bioInput.value })).user; bioMsg.textContent = 'Enregistré.'; } catch (ex) { bioMsg.textContent = ex.message; }
     } }, h('label', { for: 'f-bio' }, 'Ma phrase de profil'), bioInput, h('div', { class: 'row' }, h('button', { class: 'btn', type: 'submit' }, 'Enregistrer'), bioMsg));
+    const mustBanner = u.mustChange ? h('div', { class: 'notice' }, 'Tu utilises un mot de passe temporaire. Change-le ci-dessous.') : null;
+    const pwCur = h('input', { id: 'pw-cur', type: 'password', autocomplete: 'current-password', maxlength: '100' });
+    const pwNew = h('input', { id: 'pw-new', type: 'password', autocomplete: 'new-password', maxlength: '100' });
+    const pwMsg = h('div', { class: 'toast', role: 'status' });
+    const pwForm = h('form', { class: 'stack', style: 'gap:10px', novalidate: true, onsubmit: async (e) => {
+      e.preventDefault(); pwMsg.textContent = '';
+      try { state.me = (await api('/api/me/password', 'POST', { current: pwCur.value, password: pwNew.value })).user; pwCur.value = ''; pwNew.value = ''; pwMsg.textContent = 'Mot de passe changé.'; if (mustBanner) mustBanner.remove(); }
+      catch (ex) { pwMsg.textContent = ex.message; }
+    } }, h('h2', { style: 'font-size:18px' }, 'Changer mon mot de passe'),
+      h('div', { class: 'field' }, h('label', { for: 'pw-cur' }, 'Mot de passe actuel'), pwCur),
+      h('div', { class: 'field' }, h('label', { for: 'pw-new' }, 'Nouveau mot de passe'), pwNew, h('span', { class: 'hint' }, 'Au moins 8 caractères.')),
+      h('div', { class: 'row' }, h('button', { class: 'btn', type: 'submit' }, 'Changer'), pwMsg));
     const lim = u.limits;
     const usage = [
       'Salons créés cette semaine : ' + u.roomsThisWeek + (lim.roomsPerWeek == null ? ' (illimité)' : ' sur ' + lim.roomsPerWeek),
@@ -441,12 +454,14 @@
     mount(h('div', { class: 'stack' },
       h('div', { class: 'profile-head' }, h('span', { class: 'avatar', 'aria-hidden': 'true', style: 'background:' + colorFor(u.username) }, initials(u.username)),
         h('div', {}, h('h1', { style: 'font-size:26px' }, u.username), h('div', { class: 'row', style: 'gap:8px' }, planBadge(u), h('span', { class: 'muted', style: 'font-size:13px' }, 'Membre depuis le ' + dateFr(u.createdAt))))),
+      mustBanner,
       u.bio ? h('p', { style: 'margin:0' }, u.bio) : null,
       h('section', { class: 'panel' }, h('h2', { style: 'font-size:18px' }, u.plan === 'premium' ? 'Forfait premium' : 'Forfait gratuit'),
         u.plan === 'premium' && u.premiumUntil ? h('div', { class: 'muted' }, 'Actif jusqu\'au ' + dateFr(u.premiumUntil)) : null,
         h('ul', { style: 'margin:0;padding-left:20px' }, usage.map((t) => h('li', {}, t))),
         u.plan === 'premium' ? null : h('div', { class: 'row' }, h('a', { class: 'btn primary', href: '#/premium' }, 'Passer premium'))),
       h('section', { class: 'panel' }, bioForm),
+      h('section', { class: 'panel' }, pwForm),
       favBox,
       h('div', { class: 'row' }, u.isAdmin ? h('a', { class: 'btn', href: '#/admin' }, 'Administration') : null,
         h('button', { class: 'btn', type: 'button', onclick: async () => { try { await api('/api/auth/logout', 'POST', {}); } catch (e) { /* rien */ } state.me = null; state.favIds = new Set(); updateNav(); go('#/'); } }, 'Me déconnecter'))));
@@ -497,6 +512,15 @@
     }
     const nameIn = h('input', { id: 'a-user', placeholder: 'Pseudo', autocapitalize: 'none' });
     const daysIn = h('input', { id: 'a-days', type: 'number', min: '0', value: '30' });
+    // --- Mot de passe oublié d'un membre ---
+    const rpUser = h('input', { id: 'rp-user', placeholder: 'Pseudo du membre', autocomplete: 'off', autocapitalize: 'none' });
+    const rpMsg = h('div', { class: 'toast', role: 'status' });
+    const rpBtn = h('button', { class: 'btn', type: 'button' }, 'Donner un mot de passe temporaire');
+    rpBtn.addEventListener('click', async () => {
+      rpMsg.textContent = '';
+      try { const r = await api('/api/admin/reset-password', 'POST', { username: rpUser.value.trim() }); rpMsg.textContent = r.username + ' : mot de passe temporaire « ' + r.temporaryPassword + ' ». Envoie-le-lui en privé. Il ne sera plus affiché.'; rpUser.value = ''; }
+      catch (e) { rpMsg.textContent = e.message; }
+    });
     // --- Sauvegarde et restauration ---
     const bkInfo = h('div', { class: 'muted', style: 'font-size:13px' }, 'Chargement…');
     const bkMsg = h('div', { class: 'toast', role: 'status' });
@@ -552,6 +576,8 @@
     });
     mount(h('div', { class: 'stack auth', style: 'max-width:640px' }, h('h1', { style: 'font-size:28px' }, 'Administration'),
       h('section', { class: 'stack', style: 'gap:8px' }, h('h2', { style: 'font-size:18px' }, 'Demandes premium'), list),
+      h('section', { class: 'panel stack', style: 'gap:10px' }, h('h2', { style: 'font-size:18px' }, 'Mot de passe oublié d\'un membre'),
+        h('div', { class: 'field' }, h('label', { for: 'rp-user' }, 'Pseudo'), rpUser), h('div', { class: 'row' }, rpBtn), rpMsg),
       h('section', { class: 'panel stack', style: 'gap:10px' }, h('h2', { style: 'font-size:18px' }, 'Sauvegarde et restauration'), bkInfo,
         h('div', { class: 'notice' }, 'Télécharge régulièrement une sauvegarde. La sauvegarde complète contient les comptes (mots de passe hachés) : ne la partage avec personne.'),
         h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onclick: () => download('catalog') }, 'Sauvegarder le catalogue'),
@@ -565,6 +591,35 @@
         h('div', { class: 'field' }, h('label', { for: 'a-days' }, 'Jours de premium à ajouter (0 = retirer le premium)'), daysIn),
         h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'submit' }, 'Appliquer'), msg))));
     load(); loadStorage();
+  }
+
+  function viewForgot() {
+    const msg = h('div', { class: 'alert', role: 'alert' });
+    const u = h('input', { id: 'r-user', autocomplete: 'username', maxlength: '20', autocapitalize: 'none', required: true });
+    const code = h('input', { id: 'r-code', type: 'password', autocomplete: 'off', maxlength: '200', required: true });
+    const pw = h('input', { id: 'r-pass', type: 'password', autocomplete: 'new-password', maxlength: '100', required: true });
+    const btn = h('button', { class: 'btn primary', type: 'submit' }, 'Redonner un mot de passe');
+    const form = h('form', { class: 'stack', style: 'gap:10px', novalidate: true },
+      h('div', { class: 'field' }, h('label', { for: 'r-user' }, 'Pseudo administrateur'), u),
+      h('div', { class: 'field' }, h('label', { for: 'r-code' }, 'Code de secours'), code),
+      h('div', { class: 'field' }, h('label', { for: 'r-pass' }, 'Nouveau mot de passe'), pw, h('span', { class: 'hint' }, 'Au moins 8 caractères.')),
+      msg, btn);
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault(); msg.textContent = ''; btn.disabled = true;
+      try {
+        const data = await api('/api/auth/recover-owner', 'POST', { username: u.value.trim(), code: code.value, password: pw.value });
+        state.me = data.user; state.favIds = new Set((await api('/api/me/favorites')).map((f) => f.id)); updateNav(); go('#/profil');
+      } catch (ex) { msg.textContent = ex.message; btn.disabled = false; }
+    });
+    mount(h('div', { class: 'stack auth', style: 'max-width:520px' }, h('h1', { style: 'font-size:28px' }, 'Mot de passe oublié'),
+      h('section', { class: 'panel stack', style: 'gap:8px' }, h('h2', { style: 'font-size:18px' }, 'Je suis un membre'),
+        h('p', { style: 'margin:0' }, 'Écris à l\'administrateur de Wesh. Il te donne un mot de passe temporaire. Connecte-toi avec, puis change-le dans ton profil.')),
+      h('section', { class: 'panel stack', style: 'gap:8px' }, h('h2', { style: 'font-size:18px' }, 'Je suis le propriétaire'),
+        h('p', { style: 'margin:0' }, 'Dans Render, onglet Environment, ajoute une variable WESH_RECOVERY_CODE avec une phrase secrète d\'au moins 16 caractères que tu inventes. Quand elle est enregistrée, remplis ce formulaire. Retire la variable ensuite.'),
+        h('p', { class: 'muted', style: 'margin:0;font-size:13px' }, 'Si ton pseudo administrateur n\'existe pas encore, crée simplement le compte avec ce pseudo.'),
+        form),
+      h('a', { class: 'btn', href: '#/connexion' }, 'Retour à la connexion')));
+    u.focus();
   }
 
   function viewNotFound() {
@@ -585,6 +640,7 @@
     else if (page === 'salon') { setActive('catalog'); viewRoom(parts[1]); }
     else if (page === 'communaute') { setActive('community'); viewCommunity(); }
     else if (page === 'connexion' || page === 'inscription') { setActive('profile'); if (state.me) { go('#/profil'); return; } viewAuth(page === 'inscription' ? 'register' : 'login'); }
+    else if (page === 'mot-de-passe-oublie') { setActive('profile'); viewForgot(); }
     else if (page === 'profil') { setActive('profile'); viewProfile(); }
     else if (page === 'premium') { setActive('profile'); viewPremium(); }
     else if (page === 'admin') { setActive('profile'); viewAdmin(); }
