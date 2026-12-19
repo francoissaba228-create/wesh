@@ -9,6 +9,8 @@ const path = require('path');
 const crypto = require('crypto');
 const { promisify } = require('util');
 const scrypt = promisify(crypto.scrypt);
+const { createStore } = require('./store');
+const schema = require('./catalog-schema');
 
 const PORT = process.env.PORT || 3000;
 const ANILIST_URL = process.env.ANILIST_URL || 'https://graphql.anilist.co';
@@ -29,7 +31,7 @@ const SESSION_MS = 30 * DAY;
 
 // Forfaits : null = illimité.
 const LIMITS = {
-  free: { roomsPerWeek: 2, roomViewers: 5, favorites: 20 },
+  free: { roomsPerWeek: 3, roomViewers: 5, favorites: 20 },
   premium: { roomsPerWeek: null, roomViewers: 50, favorites: 500 }
 };
 
@@ -53,6 +55,7 @@ async function redis(command) {
 
 let db = { users: {}, names: {}, sessions: {}, requests: [], channels: { general: [], spoilers: [], theories: [] } };
 
+let rawDbAtLoad = null;
 async function loadDb() {
   let raw = null;
   if (USE_REDIS) {
@@ -66,8 +69,82 @@ async function loadDb() {
   } else {
     try { fs.mkdirSync(DATA_DIR, { recursive: true }); raw = fs.readFileSync(path.join(DATA_DIR, 'db.json'), 'utf8'); } catch (e) { /* première exécution */ }
   }
+  rawDbAtLoad = raw;
   if (raw) db = Object.assign(db, JSON.parse(raw));
   CHANNELS.forEach((c) => { if (!Array.isArray(db.channels[c])) db.channels[c] = []; });
+}
+
+// ---------- Catalogue indépendant (étape 1 : stockage, sauvegarde, restauration) ----------
+const catalog = createStore({ dir: DATA_DIR, redisUrl: REDIS_URL, redisToken: REDIS_TOKEN });
+
+// Filet de sécurité : copie unique de la base des comptes telle qu'elle était avant l'arrivée du catalogue.
+async function keepPreCatalogCopy() {
+  if (!rawDbAtLoad) return;
+  try {
+    if (USE_REDIS) await redis(['SET', 'wesh_db_pre_v1', rawDbAtLoad, 'NX']);
+    else { const f = path.join(DATA_DIR, 'db.pre-v1.json'); if (!fs.existsSync(f)) fs.writeFileSync(f, rawDbAtLoad); }
+  } catch (e) { console.error('Copie de sécurité impossible :', e.message); }
+}
+
+const BACKUP_FORMAT = 'wesh-backup';
+// La sauvegarde ne contient jamais les sessions. « all » contient les comptes (mots de passe hachés) : à garder privée.
+function makeBackup(scope) {
+  const b = { format: BACKUP_FORMAT, version: 1, schemaVersion: schema.SCHEMA_VERSION, createdAt: Date.now(), scope, catalog: catalog.exportCatalog() };
+  if (scope === 'all') b.app = JSON.parse(JSON.stringify({ users: db.users, names: db.names, requests: db.requests, channels: db.channels }));
+  return b;
+}
+const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v);
+function validateBackup(b) {
+  if (!isObj(b) || b.format !== BACKUP_FORMAT) throw new Error("Ce fichier n'est pas une sauvegarde Wesh");
+  if (!(b.version >= 1) || !(b.schemaVersion >= 1) || b.schemaVersion > schema.SCHEMA_VERSION) throw new Error('Version de sauvegarde non prise en charge');
+  if (b.scope !== 'catalog' && b.scope !== 'all') throw new Error('Type de sauvegarde inconnu');
+  const cat = b.catalog;
+  if (!isObj(cat)) throw new Error('Catalogue absent');
+  schema.COLLECTIONS.forEach((c) => { if (cat[c] !== undefined && !isObj(cat[c])) throw new Error('Collection invalide : ' + c); });
+  const get = (c) => (isObj(cat[c]) ? cat[c] : {});
+  try {
+    Object.entries(get('providers')).forEach(([id, p]) => { if (schema.normalizeProvider(p).id !== id) throw new Error('identifiant ' + id); });
+    Object.entries(get('series')).forEach(([id, x]) => { if (!isObj(x) || x.id !== id) throw new Error('série ' + id); });
+    Object.entries(get('entries')).forEach(([id, x]) => { if (!isObj(x) || schema.normalizeEntry(x).id !== id) throw new Error('entrée ' + id); });
+    Object.entries(get('episodes')).forEach(([id, x]) => { if (!isObj(x) || schema.normalizeEpisode(x).id !== id) throw new Error('épisode ' + id); });
+    Object.entries(get('sources')).forEach(([id, x]) => { if (!isObj(x) || schema.normalizeSource(x, null, get('providers')).id !== id) throw new Error('source ' + id); });
+  } catch (e) { throw new Error('Sauvegarde invalide (' + e.message + ')'); }
+  if (b.scope === 'all') {
+    const a = b.app;
+    if (!isObj(a) || !isObj(a.users) || !isObj(a.names) || !Array.isArray(a.requests) || !isObj(a.channels)) throw new Error('Comptes absents ou invalides');
+    for (const [id, u] of Object.entries(a.users)) {
+      if (!isObj(u) || u.id !== id || !USERNAME_RE.test(String(u.username || '')) || typeof u.salt !== 'string' || typeof u.hash !== 'string' || !Array.isArray(u.favorites) || !Array.isArray(u.roomsCreated)) throw new Error('compte invalide : ' + id);
+      if (a.names[u.username.toLowerCase()] !== id) throw new Error('index des pseudos incohérent : ' + u.username);
+    }
+    for (const id of Object.values(a.names)) if (!a.users[id]) throw new Error('index des pseudos incohérent');
+  }
+  const counts = {}; schema.COLLECTIONS.forEach((c) => { counts[c] = Object.keys(get(c)).length; });
+  if (b.scope === 'all') counts.users = Object.keys(b.app.users).length;
+  return { scope: b.scope, createdAt: b.createdAt, counts };
+}
+let lastSnapshotAt = null;
+async function writeSnapshot() {
+  const text = JSON.stringify(makeBackup('all'));
+  if (USE_REDIS) await redis(['SET', 'wesh_snapshot_prev', text]);
+  else { const f = path.join(DATA_DIR, 'snapshot-prev.json'); fs.writeFileSync(f + '.tmp', text); fs.renameSync(f + '.tmp', f); }
+  lastSnapshotAt = Date.now();
+}
+async function readSnapshot() {
+  let raw = null;
+  if (USE_REDIS) raw = await redis(['GET', 'wesh_snapshot_prev']);
+  else { try { raw = fs.readFileSync(path.join(DATA_DIR, 'snapshot-prev.json'), 'utf8'); } catch (e) { /* aucun */ } }
+  return raw ? JSON.parse(raw) : null;
+}
+async function applyBackup(b) {
+  await catalog.replaceCatalog(b.catalog);
+  await catalog.migrate();
+  if (b.scope === 'all') {
+    db.users = b.app.users; db.names = b.app.names; db.requests = b.app.requests;
+    CHANNELS.forEach((c) => { db.channels[c] = Array.isArray(b.app.channels[c]) ? b.app.channels[c] : []; });
+    for (const k of Object.keys(db.sessions)) if (!db.users[db.sessions[k].uid]) delete db.sessions[k];
+    clearTimeout(saveTimer); saveTimer = null;
+    await persist();
+  }
 }
 
 let saveTimer = null;
@@ -88,6 +165,7 @@ function save() {
 async function shutdown() {
   clearTimeout(saveTimer); saveTimer = null;
   await persist();
+  try { await catalog.flush(); } catch (e) { /* déjà signalé */ }
   process.exit(0);
 }
 process.on('SIGTERM', shutdown);
@@ -284,10 +362,10 @@ function json(res, status, body, headers) {
   res.end(JSON.stringify(body));
 }
 function fail(res, status, error, code) { return json(res, status, code ? { error, code } : { error }); }
-function readBody(req) {
+function readBody(req, max) {
   return new Promise((resolve, reject) => {
     let raw = '';
-    req.on('data', (c) => { raw += c; if (raw.length > 10000) { reject(new Error('too large')); req.destroy(); } });
+    req.on('data', (c) => { raw += c; if (raw.length > (max || 10000)) { reject(new Error('too large')); req.destroy(); } });
     req.on('end', () => { try { resolve(JSON.parse(raw || '{}')); } catch (e) { reject(e); } });
     req.on('error', reject);
   });
@@ -494,6 +572,33 @@ async function handleApi(req, res, url) {
   // --- Administration ---
   if (p.startsWith('/api/admin/')) {
     if (!isAdmin(me)) return fail(res, 403, 'Réservé aux administrateurs');
+    if (p === '/api/admin/storage' && method === 'GET') {
+      const counts = {}; schema.COLLECTIONS.forEach((c) => { counts[c] = catalog.count(c); });
+      const meta = catalog.get('meta', 'schema');
+      return json(res, 200, { backend: USE_REDIS ? 'redis' : 'fichier', schemaVersion: meta ? meta.version : 0, counts, accounts: Object.keys(db.users).length, lastSnapshotAt });
+    }
+    if (p === '/api/admin/backup' && method === 'GET') {
+      const scope = url.searchParams.get('scope') === 'all' ? 'all' : 'catalog';
+      const day = new Date().toISOString().slice(0, 10);
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Content-Disposition': 'attachment; filename="wesh-sauvegarde-' + scope + '-' + day + '.json"' });
+      return res.end(JSON.stringify(makeBackup(scope)));
+    }
+    if (p === '/api/admin/restore' && method === 'POST') {
+      let b;
+      try { b = await readBody(req, 25000000); } catch (e) { return fail(res, 413, 'Fichier trop gros ou illisible'); }
+      // Vérifier un fichier est léger ; restaurer vraiment est limité plus strictement.
+      if (!allow((b.dryRun === true ? 'restore-check:' : 'restore:') + me.id, b.dryRun === true ? 30 : 5, 600000)) return fail(res, 429, 'Doucement, réessaie dans quelques minutes');
+      let backup = b.backup;
+      try {
+        if (b.from === 'snapshot') { backup = await readSnapshot(); if (!backup) return fail(res, 404, 'Aucun instantané disponible'); }
+        const summary = validateBackup(backup);
+        if (b.dryRun === true) return json(res, 200, { ok: true, dryRun: true, summary });
+        if (b.confirm !== 'RESTAURER') return fail(res, 400, 'Confirmation manquante : écris RESTAURER');
+        try { await writeSnapshot(); } catch (e) { return fail(res, 500, "Restauration annulée : impossible d'enregistrer l'instantané de sécurité (" + e.message + ')'); }
+        await applyBackup(backup);
+        return json(res, 200, { ok: true, restored: summary });
+      } catch (e) { return fail(res, 400, e.message); }
+    }
     if (p === '/api/admin/requests' && method === 'GET') {
       return json(res, 200, db.requests.filter((r) => r.status === 'open').map((r) => Object.assign({}, r, { already: db.users[r.uid] ? planOf(db.users[r.uid]) : null })));
     }
@@ -549,6 +654,6 @@ setInterval(() => {
   for (const [id, r] of rooms) if (!viewersOf(id).length && r.emptySince && Date.now() - r.emptySince > 600000) rooms.delete(id);
 }, 10000).unref();
 
-loadDb().then(() => {
+loadDb().then(keepPreCatalogCopy).then(() => catalog.load()).then(() => {
   server.listen(PORT, () => console.log('Wesh tourne sur http://localhost:' + PORT + (USE_REDIS ? ' (base externe)' : ' (fichier local)')));
 }).catch((e) => { console.error(e.message); process.exit(1); });

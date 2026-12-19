@@ -227,12 +227,22 @@
         rows.push(h('a', { class: 'ep', href: '#/salon/' + a.id + '-' + i }, h('span', { class: 'n' }, i), h('span', { style: 'flex:1' }, 'Épisode ' + i),
           a.duration ? h('span', { class: 'muted', style: 'font-size:13px' }, a.duration + ' min') : null));
       }
-      epsBox.replaceChildren(...rows, n < total ? moreBtn : null);
+      epsBox.replaceChildren(...rows, ...(n < total ? [moreBtn] : []));
     }
     const links = a.watch.length
       ? a.watch.map((l) => h('a', { class: 'btn', href: safeUrl(l.url), target: '_blank', rel: 'noopener noreferrer' }, l.site, icon('ext')))
       : [h('span', { class: 'muted' }, "Aucune plateforme officielle n'est indiquée pour cet animé.")];
 
+    const q = encodeURIComponent(a.title);
+    const SEARCH = [
+      ['Crunchyroll', 'https://www.crunchyroll.com/search?q=' + q],
+      ['Netflix', 'https://www.netflix.com/search?q=' + q],
+      ['Prime Video', 'https://www.primevideo.com/search/?phrase=' + q],
+      ['YouTube', 'https://www.youtube.com/results?search_query=' + q + '+anime+officiel']
+    ];
+    const searchLinks = h('div', { class: 'stack', style: 'gap:8px' }, h('h2', { style: 'font-size:18px' }, 'Chercher sur les plateformes'),
+      h('div', { class: 'row' }, SEARCH.map(([n, u]) => h('a', { class: 'btn', href: u, target: '_blank', rel: 'noopener noreferrer' }, n, icon('ext')))),
+      h('div', { class: 'muted', style: 'font-size:12px' }, "Ouvre la recherche de cet animé sur chaque plateforme. Selon ton pays et ton abonnement, il peut ne pas y être."));
     const REL = { PREQUEL: 'Avant', PARENT: 'Série principale', SEQUEL: 'Après', SIDE_STORY: 'Histoire parallèle', SPIN_OFF: 'Dérivé' };
     const seasons = (a.related || []).length
       ? h('div', { class: 'stack', style: 'gap:8px' }, h('h2', { style: 'font-size:18px' }, 'Saisons et suites'),
@@ -275,6 +285,7 @@
           h('p', { class: 'desc' }, a.description || 'Pas de résumé disponible.'),
           a.nextEpisode ? h('div', { class: 'muted' }, 'Prochain épisode (n°' + a.nextEpisode.episode + ') : ' + new Date(a.nextEpisode.airingAt * 1000).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' })) : null,
           h('div', { class: 'row' }, favBtn), favMsg, seasons,
+          searchLinks,
           h('div', { class: 'stack', style: 'gap:8px' }, h('h2', { style: 'font-size:18px' }, 'Où regarder'), h('div', { class: 'row' }, links),
             h('div', { class: 'muted', style: 'font-size:12px' }, 'Liens vers les plateformes officielles. YouTube propose souvent des extraits ou bandes-annonces, pas l’animé complet. Wesh ne diffuse pas les épisodes : chacun les regarde sur sa plateforme, et le salon garde tout le monde au même moment.')),
           total ? h('div', { class: 'row' }, h('a', { class: 'btn primary', href: '#/salon/' + a.id + '-1' }, icon('play'), 'Ouvrir un salon (épisode 1)'))
@@ -448,7 +459,7 @@
 
   // ---------- Premium ----------
   async function viewPremium() {
-    let plans = { free: { roomsPerWeek: 2, roomViewers: 5, favorites: 20 }, premium: { roomsPerWeek: null, roomViewers: 50, favorites: 500 } };
+    let plans = { free: { roomsPerWeek: 3, roomViewers: 5, favorites: 20 }, premium: { roomsPerWeek: null, roomViewers: 50, favorites: 500 } };
     try { plans = await api('/api/plans'); } catch (e) { /* valeurs par défaut */ }
     const val = (n) => n == null ? 'Illimités' : String(n);
     const rows = [['Salons créés par semaine', val(plans.free.roomsPerWeek), val(plans.premium.roomsPerWeek)], ['Personnes par salon', plans.free.roomViewers, plans.premium.roomViewers], ['Animés dans ma liste', plans.free.favorites, plans.premium.favorites], ['Badge premium', 'Non', 'Oui']];
@@ -486,14 +497,74 @@
     }
     const nameIn = h('input', { id: 'a-user', placeholder: 'Pseudo', autocapitalize: 'none' });
     const daysIn = h('input', { id: 'a-days', type: 'number', min: '0', value: '30' });
+    // --- Sauvegarde et restauration ---
+    const bkInfo = h('div', { class: 'muted', style: 'font-size:13px' }, 'Chargement…');
+    const bkMsg = h('div', { class: 'toast', role: 'status' });
+    async function loadStorage() {
+      try {
+        const s = await api('/api/admin/storage');
+        bkInfo.textContent = 'Stockage : ' + (s.backend === 'redis' ? 'Redis (base externe)' : 'fichier local') + ' · comptes : ' + s.accounts + ' · séries : ' + s.counts.series + ' · fiches : ' + s.counts.entries + ' · épisodes vérifiés : ' + s.counts.episodes + ' · sources vidéo : ' + s.counts.sources;
+      } catch (e) { bkInfo.textContent = e.message; }
+    }
+    async function download(scope) {
+      bkMsg.textContent = 'Préparation…';
+      try {
+        const r = await fetch('/api/admin/backup?scope=' + scope, { credentials: 'same-origin' });
+        if (!r.ok) throw new Error('Téléchargement impossible');
+        const blob = await r.blob();
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'wesh-sauvegarde-' + scope + '-' + new Date().toISOString().slice(0, 10) + '.json';
+        document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+        bkMsg.textContent = 'Sauvegarde téléchargée. Garde-la en lieu sûr.';
+      } catch (e) { bkMsg.textContent = e.message; }
+    }
+    const fileIn = h('input', { id: 'bk-file', type: 'file', accept: 'application/json,.json' });
+    const confirmIn = h('input', { id: 'bk-confirm', placeholder: 'Écris RESTAURER pour confirmer', autocomplete: 'off' });
+    const restoreBtn = h('button', { class: 'btn', type: 'button', disabled: 'true' }, 'Restaurer');
+    let pending = null;
+    fileIn.addEventListener('change', async () => {
+      pending = null; restoreBtn.disabled = true; bkMsg.textContent = '';
+      const f = fileIn.files && fileIn.files[0];
+      if (!f) return;
+      try {
+        const backup = JSON.parse(await f.text());
+        const r = await api('/api/admin/restore', 'POST', { backup, dryRun: true });
+        pending = backup; restoreBtn.disabled = false;
+        const c = r.summary.counts;
+        bkMsg.textContent = 'Fichier valide (' + (r.summary.scope === 'all' ? 'complet, comptes inclus' : 'catalogue') + ', ' + dateFr(r.summary.createdAt) + ') : séries ' + c.series + ', fiches ' + c.entries + ', épisodes ' + c.episodes + ', sources ' + c.sources + (c.users != null ? ', comptes ' + c.users : '') + '. Le contenu actuel sera remplacé (un instantané de sécurité est gardé).';
+      } catch (e) { bkMsg.textContent = e.message || 'Fichier illisible'; }
+    });
+    restoreBtn.addEventListener('click', async () => {
+      if (!pending) return;
+      try {
+        await api('/api/admin/restore', 'POST', { backup: pending, confirm: confirmIn.value.trim() });
+        bkMsg.textContent = 'Restauration terminée.'; pending = null; restoreBtn.disabled = true; confirmIn.value = ''; loadStorage();
+      } catch (e) { bkMsg.textContent = e.message; }
+    });
+    const rollbackBtn = h('button', { class: 'btn', type: 'button' }, "Revenir à l'instantané précédent");
+    rollbackBtn.addEventListener('click', async () => {
+      try {
+        await api('/api/admin/restore', 'POST', { from: 'snapshot', confirm: confirmIn.value.trim() });
+        bkMsg.textContent = 'Retour à l\'instantané effectué.'; loadStorage();
+      } catch (e) { bkMsg.textContent = e.message; }
+    });
     mount(h('div', { class: 'stack auth', style: 'max-width:640px' }, h('h1', { style: 'font-size:28px' }, 'Administration'),
       h('section', { class: 'stack', style: 'gap:8px' }, h('h2', { style: 'font-size:18px' }, 'Demandes premium'), list),
+      h('section', { class: 'panel stack', style: 'gap:10px' }, h('h2', { style: 'font-size:18px' }, 'Sauvegarde et restauration'), bkInfo,
+        h('div', { class: 'notice' }, 'Télécharge régulièrement une sauvegarde. La sauvegarde complète contient les comptes (mots de passe hachés) : ne la partage avec personne.'),
+        h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'button', onclick: () => download('catalog') }, 'Sauvegarder le catalogue'),
+          h('button', { class: 'btn', type: 'button', onclick: () => download('all') }, 'Sauvegarde complète')),
+        h('div', { class: 'field' }, h('label', { for: 'bk-file' }, 'Restaurer depuis un fichier'), fileIn),
+        h('div', { class: 'field' }, h('label', { for: 'bk-confirm' }, 'Confirmation'), confirmIn),
+        h('div', { class: 'row' }, restoreBtn, rollbackBtn), bkMsg),
       h('form', { class: 'panel', onsubmit: (e) => { e.preventDefault(); grant(nameIn.value.trim(), parseInt(daysIn.value, 10) || 0); } },
         h('h2', { style: 'font-size:18px' }, 'Gérer un membre'),
         h('div', { class: 'field' }, h('label', { for: 'a-user' }, 'Pseudo'), nameIn),
         h('div', { class: 'field' }, h('label', { for: 'a-days' }, 'Jours de premium à ajouter (0 = retirer le premium)'), daysIn),
         h('div', { class: 'row' }, h('button', { class: 'btn primary', type: 'submit' }, 'Appliquer'), msg))));
-    load();
+    load(); loadStorage();
   }
 
   function viewNotFound() {
