@@ -67,6 +67,7 @@
   }
   function meta(a) {
     const parts = [];
+    if (a.kindLabel) parts.push(a.kindLabel);
     if (a.episodes) parts.push(a.episodes + ' épisodes'); else if (a.status === 'RELEASING') parts.push('En cours');
     if (a.score) parts.push((a.score / 20).toFixed(1).replace('.', ',') + ' sur 5');
     return parts.join(' · ');
@@ -173,7 +174,7 @@
     const more = h('button', { class: 'btn', type: 'button', hidden: true }, 'Voir plus');
     const status = h('div', { class: 'empty', role: 'status' });
     const chipsBox = h('div', { class: 'chips', role: 'group', 'aria-label': 'Filtrer par genre' });
-    const input = h('input', { 'aria-label': 'Rechercher un animé', placeholder: 'Rechercher : One Piece, Naruto, Bleach…', value: catalog.search });
+    const input = h('input', { 'aria-label': 'Rechercher un animé', placeholder: 'Rechercher : One Piece, Naruto, 進撃の巨人…', value: catalog.search });
     let timer = null;
 
     function renderChips() {
@@ -244,11 +245,22 @@
     const searchLinks = h('div', { class: 'stack', style: 'gap:8px' }, h('h2', { style: 'font-size:18px' }, 'Chercher sur les plateformes'),
       h('div', { class: 'row' }, SEARCH.map(([n, u]) => h('a', { class: 'btn', href: u, target: '_blank', rel: 'noopener noreferrer' }, n, icon('ext')))),
       h('div', { class: 'muted', style: 'font-size:12px' }, "Ouvre la recherche de cet animé sur chaque plateforme. Selon ton pays et ton abonnement, il peut ne pas y être."));
-    const REL = { PREQUEL: 'Avant', PARENT: 'Série principale', SEQUEL: 'Après', SIDE_STORY: 'Histoire parallèle', SPIN_OFF: 'Dérivé' };
-    const seasons = (a.related || []).length
-      ? h('div', { class: 'stack', style: 'gap:8px' }, h('h2', { style: 'font-size:18px' }, 'Saisons et suites'),
-        h('div', { class: 'row' }, a.related.map((r) => h('a', { class: 'btn', href: '#/anime/' + r.id }, (REL[r.relation] || '') + ' : ' + r.title + (r.year ? ' (' + r.year + ')' : '')))))
-      : null;
+    const REL = { PREQUEL: 'Avant', PARENT: 'Série principale', SEQUEL: 'Après', SIDE_STORY: 'Histoire parallèle', SPIN_OFF: 'Dérivé', ALTERNATIVE: 'Autre version', SUMMARY: 'Résumé' };
+    const GROUPS = [['Saisons et séries', ['tv']], ['Films', ['movie']], ['OAV et ONA', ['ova', 'ona']], ['Spéciaux et clips', ['special', 'music']]];
+    const relBlocks = GROUPS.map(([label, kinds]) => {
+      const list = (a.related || []).filter((r) => kinds.includes(r.kind)).sort((x, y) => (x.year || 0) - (y.year || 0));
+      if (!list.length) return null;
+      return h('div', { class: 'stack', style: 'gap:6px' }, h('div', { class: 'muted', style: 'font-size:13px' }, label),
+        h('div', { class: 'row' }, list.map((r) => h('a', { class: 'btn', href: '#/anime/' + r.id }, r.title + (r.year ? ' (' + r.year + ')' : '') + ' · ' + (REL[r.relation] || '')))));
+    }).filter(Boolean);
+    const seasons = relBlocks.length ? h('div', { class: 'stack', style: 'gap:8px' }, h('h2', { style: 'font-size:18px' }, 'Saisons, films et suites'), ...relBlocks) : null;
+    const ti = a.titles || {};
+    const otherTitles = [['Français', ti.fr], ['Anglais', ti.en], ['Romaji', ti.romaji], ['Japonais', ti.ja]].filter(([, v]) => v && v !== a.title);
+    const titlesBox = otherTitles.length ? h('div', { class: 'muted', style: 'font-size:13px' }, otherTitles.map(([l, v], i) => h('div', {}, l + ' : ' + v))) : null;
+    const ei = a.episodesInfo || {};
+    const epNote = ei.announced != null
+      ? 'Nombre annoncé : ' + ei.announced + ' · épisodes vérifiés : ' + (ei.verifiedCount || 0) + '. La liste ci-dessous suit le nombre annoncé : elle n\'est pas encore vérifiée et ne prouve pas qu\'une vidéo existe.'
+      : 'Nombre d\'épisodes non annoncé : aucune liste vérifiée pour le moment.';
     const favMsg = h('div', { class: 'alert', role: 'alert' });
     const favBtn = h('button', { class: 'btn', type: 'button' });
     function paintFav() { favBtn.textContent = state.favIds.has(a.id) ? 'Dans ma liste ✓' : 'Ajouter à ma liste'; favBtn.setAttribute('aria-pressed', String(state.favIds.has(a.id))); }
@@ -272,16 +284,17 @@
     const epNum = h('input', { type: 'number', min: '1', value: '1', 'aria-label': "Numéro d'épisode", style: 'width:96px;height:44px;padding:0 12px;border:1px solid var(--line);border-radius:12px;background:var(--bg-deep);color:var(--text);font:inherit' });
     const pills = [];
     a.genres.slice(0, 4).forEach((g) => pills.push(h('span', { class: 'pill' }, g)));
+    if (a.kindLabel) pills.push(h('span', { class: 'pill' }, a.kindLabel));
     if (a.year) pills.push(h('span', { class: 'pill' }, a.year));
     if (a.studio) pills.push(h('span', { class: 'pill' }, a.studio));
-    if (meta(a)) pills.push(h('span', { class: 'pill' }, meta(a)));
+    const rest = meta(a).replace(a.kindLabel || '', '').replace(/^ · /, ''); if (rest) pills.push(h('span', { class: 'pill' }, rest));
 
     mount(h('div', { class: 'stack' },
       h('a', { href: '#/catalogue', class: 'muted', style: 'min-height:44px;display:inline-flex;align-items:center' }, '← Catalogue'),
       h('div', { class: 'detail' }, poster(a, false),
         h('div', { class: 'info' },
           h('h1', { style: 'font-size:34px' }, a.title),
-          a.native ? h('div', { class: 'muted' }, a.native) : null,
+          titlesBox,
           h('div', { class: 'row', style: 'gap:8px' }, pills),
           h('p', { class: 'desc' }, a.description || 'Pas de résumé disponible.'),
           a.nextEpisode ? h('div', { class: 'muted' }, 'Prochain épisode (n°' + a.nextEpisode.episode + ') : ' + new Date(a.nextEpisode.airingAt * 1000).toLocaleString('fr-FR', { dateStyle: 'long', timeStyle: 'short' })) : null,
@@ -292,7 +305,7 @@
           total ? h('div', { class: 'row' }, h('a', { class: 'btn primary', href: '#/salon/' + a.id + '-1' }, icon('play'), 'Ouvrir un salon (épisode 1)'))
             : h('form', { class: 'row', onsubmit: (e) => { e.preventDefault(); location.hash = '#/salon/' + a.id + '-' + Math.max(1, Math.min(99999, parseInt(epNum.value, 10) || 1)); } },
               h('label', { class: 'muted' }, 'Épisode '), epNum, h('button', { class: 'btn primary', type: 'submit' }, icon('play'), 'Ouvrir un salon')))),
-      total ? h('section', { class: 'stack', style: 'gap:10px' }, h('h2', { style: 'font-size:20px' }, 'Épisodes (' + total + ')'), epsBox) : null));
+      total ? h('section', { class: 'stack', style: 'gap:10px' }, h('h2', { style: 'font-size:20px' }, 'Épisodes (' + total + ')'), h('div', { class: 'muted', style: 'font-size:13px' }, epNote), epsBox) : null));
     if (total) renderEps();
   }
 

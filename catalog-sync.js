@@ -1,0 +1,145 @@
+// Wesh : étape 2. Fiches du catalogue indépendant, créées À LA DEMANDE depuis AniList.
+// Règles :
+//  - Une fiche n'est enregistrée que lorsqu'un utilisateur ouvre l'animé (aucune collecte en masse).
+//  - Les champs « auto » viennent d'AniList et sont mis à jour ; les champs « manual » ne sont JAMAIS touchés ici.
+//  - Le nombre d'épisodes d'AniList est un nombre ANNONCÉ : il ne crée aucun épisode.
+'use strict';
+const schema = require('./catalog-schema');
+
+const MAX_ENTRIES = 5000;                    // garde-fou : au-delà, on affiche sans enregistrer
+const REFRESH_MS = 24 * 3600 * 1000;         // on ne ré-écrit pas une fiche inchangée plus d'une fois par jour
+
+const KIND_OF_FORMAT = { TV: 'tv', TV_SHORT: 'tv', MOVIE: 'movie', OVA: 'ova', ONA: 'ona', SPECIAL: 'special', MUSIC: 'music' };
+const KIND_LABEL = { tv: 'Série TV', movie: 'Film', ova: 'OAV', ona: 'ONA', special: 'Spécial', music: 'Clip musical' };
+
+function kindOf(format) { return KIND_OF_FORMAT[format] || 'tv'; }
+function kindLabel(kind) { return KIND_LABEL[kind] || KIND_LABEL.tv; }
+
+// Pour la recherche : minuscules, sans accents, sans ponctuation.
+function fold(s) {
+  return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+function cleanText(s) {
+  return String(s || '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')
+    .replace(/&quot;/g, '"').replace(/&#0?39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+    .replace(/\n{3,}/g, '\n\n').trim();
+}
+
+// Données « auto » d'une fiche AniList. Le français n'existe pas chez AniList : il ne vient que de corrections manuelles.
+function autoFromMedia(m) {
+  const t = m.title || {};
+  const announced = Number.isInteger(m.episodes) && m.episodes >= 0 ? m.episodes : null;
+  return {
+    titles: { en: t.english || '', romaji: t.romaji || '', ja: t.native || '' },
+    synonyms: Array.isArray(m.synonyms) ? m.synonyms : [],
+    description: { en: cleanText(m.description) },
+    cover: (m.coverImage && (m.coverImage.extraLarge || m.coverImage.large)) || null,
+    banner: m.bannerImage || null,
+    genres: m.genres || [],
+    year: m.seasonYear || null,
+    status: m.status || null,
+    duration: m.duration || null,
+    episodesAnnounced: announced
+  };
+}
+
+function pickTitle(titles) {
+  const t = titles || {};
+  return t.fr || t.en || t.romaji || t.ja || 'Sans titre';
+}
+
+function sameJson(a, b) { return JSON.stringify(a) === JSON.stringify(b); }
+
+// Crée ou met à jour la fiche, puis la rattache à une série. Ne modifie jamais « manual ».
+function upsertFromMedia(catalog, m, relatedIds) {
+  const id = 'al-' + m.id;
+  const prev = catalog.get('entries', id);
+  const auto = schema.normalizeEntry({ auto: autoFromMedia(m) }, null).auto;
+  const kind = kindOf(m.format);
+  const t = Date.now();
+
+  if (!prev && catalog.count('entries') >= MAX_ENTRIES) return null;
+
+  let entry;
+  if (!prev) {
+    entry = schema.normalizeEntry({ id, kind, anilistId: m.id, auto, manual: {}, fetchedAt: t }, null);
+  } else {
+    const changed = !sameJson(prev.auto, auto) || prev.kind !== kind;
+    if (!changed && prev.fetchedAt && t - prev.fetchedAt < REFRESH_MS) { entry = prev; }
+    else {
+      // Les corrections manuelles et le rattachement à une série sont conservés tels quels.
+      entry = schema.normalizeEntry({ id, seriesId: prev.seriesId, kind: prev.manualKind || kind, order: prev.order, seasonNumber: prev.seasonNumber,
+        anilistId: m.id, malId: prev.malId, auto, manual: prev.manual, fetchedAt: t }, prev);
+      entry.createdAt = prev.createdAt;
+      catalog.put('entries', id, entry);
+    }
+  }
+  if (!prev) catalog.put('entries', id, entry);
+
+  linkSeries(catalog, entry, relatedIds || []);
+  return catalog.get('entries', id);
+}
+
+// Rattache l'entrée à la série d'une entrée voisine déjà connue ; sinon crée une série. Ne déplace jamais une entrée déjà classée.
+function linkSeries(catalog, entry, relatedIds) {
+  const neighbours = relatedIds.map((rid) => catalog.get('entries', 'al-' + rid)).filter(Boolean);
+  let series = entry.seriesId ? catalog.get('series', entry.seriesId) : null;
+  if (!series) {
+    const host = neighbours.find((n) => n.seriesId && catalog.get('series', n.seriesId));
+    series = host ? catalog.get('series', host.seriesId) : null;
+    if (!series) {
+      const eff = schema.effectiveEntry(entry);
+      series = schema.normalizeSeries({ titles: eff.titles || {}, synonyms: eff.synonyms || [], entryIds: [] }, null);
+    }
+  }
+  let changed = false;
+  const ids = series.entryIds.slice();
+  const add = (e) => { if (!ids.includes(e.id)) { ids.push(e.id); changed = true; } };
+  add(entry);
+  // Les voisins connus qui n'ont pas encore de série rejoignent celle-ci (jamais ceux déjà classés ailleurs).
+  neighbours.forEach((n) => {
+    if (!n.seriesId) { add(n); catalog.put('entries', n.id, Object.assign({}, n, { seriesId: series.id })); }
+  });
+  if (changed || !catalog.get('series', series.id)) catalog.put('series', series.id, Object.assign({}, series, { entryIds: ids, updatedAt: Date.now() }));
+  if (entry.seriesId !== series.id) catalog.put('entries', entry.id, Object.assign({}, catalog.get('entries', entry.id), { seriesId: series.id }));
+}
+
+// Vue d'une entrée du catalogue pour l'application (valeurs effectives : corrections manuelles incluses).
+function effectiveView(entry) {
+  const eff = schema.effectiveEntry(entry);
+  const titles = eff.titles || {};
+  return {
+    titles, title: pickTitle(titles), kind: entry.kind, kindLabel: kindLabel(entry.kind),
+    description: (eff.description && (eff.description.fr || eff.description.en)) || '',
+    cover: eff.cover || null, banner: eff.banner || null, genres: eff.genres || [], year: eff.year || null,
+    status: eff.status || null, duration: eff.duration || null, episodesAnnounced: eff.episodesAnnounced == null ? null : eff.episodesAnnounced,
+    manualFields: Object.keys(entry.manual || {})
+  };
+}
+
+// Recherche locale (titres FR / EN / romaji / japonais et synonymes, sans accents).
+function searchLocal(catalog, query, limit) {
+  const q = fold(query);
+  if (q.length < 2) return [];
+  const words = q.split(' ');
+  const out = [];
+  for (const e of catalog.list('entries')) {
+    const eff = schema.effectiveEntry(e);
+    const names = Object.values(eff.titles || {}).concat(eff.synonyms || []).map(fold);
+    // Le titre doit contenir tous les mots de la requête ; plus le titre est court, mieux c'est classé.
+    const hit = names.filter((n) => words.every((w) => n.includes(w)));
+    if (!hit.length) continue;
+    out.push({ e, rank: Math.min(...hit.map((n) => (n === q ? 0 : n.startsWith(q) ? 1 : 2) * 1000 + n.length)) });
+  }
+  out.sort((a, b) => a.rank - b.rank);
+  return out.slice(0, limit || 10).map((x) => x.e);
+}
+
+function localCard(entry) {
+  const v = effectiveView(entry);
+  return { id: entry.anilistId, title: v.title, cover: v.cover, color: null, episodes: v.episodesAnnounced || null, score: null,
+    year: v.year, genres: v.genres, format: entry.kind, kind: entry.kind, kindLabel: v.kindLabel, status: v.status, fromCatalog: true };
+}
+
+module.exports = { MAX_ENTRIES, kindOf, kindLabel, fold, autoFromMedia, pickTitle, upsertFromMedia, linkSeries, effectiveView, searchLocal, localCard };

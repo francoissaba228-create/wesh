@@ -11,6 +11,7 @@ const { promisify } = require('util');
 const scrypt = promisify(crypto.scrypt);
 const { createStore } = require('./store');
 const schema = require('./catalog-schema');
+const sync = require('./catalog-sync');
 
 const PORT = process.env.PORT || 3000;
 const ANILIST_URL = process.env.ANILIST_URL || 'https://graphql.anilist.co';
@@ -283,9 +284,14 @@ function cleanText(s) {
     .replace(/\n{3,}/g, '\n\n').trim();
 }
 function titleOf(m) { const t = m.title || {}; return t.english || t.romaji || t.native || 'Sans titre'; }
+function catalogTitle(id, fallback) {
+  const e = catalog.get('entries', 'al-' + id);
+  return e ? sync.effectiveView(e).title : fallback;
+}
 function toCard(m) {
+  const kind = sync.kindOf(m.format);
   return {
-    id: m.id, title: titleOf(m), cover: (m.coverImage && m.coverImage.large) || null, color: (m.coverImage && m.coverImage.color) || null,
+    id: m.id, title: catalogTitle(m.id, titleOf(m)), kind, kindLabel: sync.kindLabel(kind), cover: (m.coverImage && m.coverImage.large) || null, color: (m.coverImage && m.coverImage.color) || null,
     episodes: m.episodes || null, score: m.averageScore || null, year: m.seasonYear || null, genres: m.genres || [], format: m.format || null, status: m.status || null
   };
 }
@@ -298,12 +304,12 @@ function toDetail(m) {
     seen.add(k); links.push({ site: l.site, url: l.url, language: l.language || null });
   });
   links.sort((a, b) => (/youtube/i.test(a.site) ? 1 : 0) - (/youtube/i.test(b.site) ? 1 : 0));
-  const ORDER = { PREQUEL: 0, PARENT: 1, SEQUEL: 2, SIDE_STORY: 3, SPIN_OFF: 4 };
+  const ORDER = { PREQUEL: 0, PARENT: 1, SEQUEL: 2, SIDE_STORY: 3, SPIN_OFF: 4, ALTERNATIVE: 5, SUMMARY: 6 };
   const related = ((m.relations && m.relations.edges) || [])
     .filter((e) => e.node && e.node.type === 'ANIME' && e.relationType in ORDER)
     .sort((a, b) => ORDER[a.relationType] - ORDER[b.relationType] || (a.node.seasonYear || 0) - (b.node.seasonYear || 0))
-    .slice(0, 12)
-    .map((e) => ({ id: e.node.id, title: titleOf(e.node), year: e.node.seasonYear || null, format: e.node.format || null, relation: e.relationType }));
+    .slice(0, 20)
+    .map((e) => ({ id: e.node.id, title: catalogTitle(e.node.id, titleOf(e.node)), year: e.node.seasonYear || null, format: e.node.format || null, kind: sync.kindOf(e.node.format), kindLabel: sync.kindLabel(sync.kindOf(e.node.format)), relation: e.relationType }));
   const total = m.episodes || (m.nextAiringEpisode ? m.nextAiringEpisode.episode - 1 : 0) || (m.streamingEpisodes || []).length || 0;
   return Object.assign(toCard(m), {
     romaji: (m.title && m.title.romaji) || null, native: (m.title && m.title.native) || null, banner: m.bannerImage || null,
@@ -327,7 +333,7 @@ const LIST_QUERY = `query ($page: Int, $perPage: Int, $search: String, $genre: S
 const DETAIL_QUERY = `query ($id: Int) {
   Media(id: $id, type: ANIME) {
     id title { romaji english native } coverImage { large extraLarge color } bannerImage description(asHtml: false)
-    episodes duration averageScore seasonYear season genres format status
+    episodes duration averageScore seasonYear season genres format status synonyms
     studios(isMain: true) { nodes { name } }
     nextAiringEpisode { episode airingAt }
     externalLinks { site url type language }
@@ -341,11 +347,38 @@ async function listAnime(url) {
   const page = Math.min(50, Math.max(1, parseInt(url.searchParams.get('page'), 10) || 1));
   const vars = { page, perPage: 24, sort: [search ? 'SEARCH_MATCH' : 'POPULARITY_DESC'] };
   if (search) vars.search = search;
-  if (GENRES.includes(genre)) vars.genre = genre;
-  const data = await anilist(LIST_QUERY, vars);
-  return { page: data.Page.pageInfo.currentPage, hasNext: !!data.Page.pageInfo.hasNextPage, items: data.Page.media.map(toCard) };
+  const useGenre = GENRES.includes(genre);
+  if (useGenre) vars.genre = genre;
+  // Recherche dans notre propre catalogue d'abord (titres français corrigés, synonymes), sans accents.
+  const local = search && page === 1 && !useGenre ? sync.searchLocal(catalog, search, 8).map(sync.localCard) : [];
+  let data;
+  try { data = await anilist(LIST_QUERY, vars); }
+  catch (e) { if (local.length) return { page: 1, hasNext: false, items: local }; throw e; }
+  const ids = new Set(local.map((c) => c.id));
+  const items = local.concat(data.Page.media.filter((m) => !ids.has(m.id)).map(toCard));
+  return { page: data.Page.pageInfo.currentPage, hasNext: !!data.Page.pageInfo.hasNextPage, items };
 }
-async function getAnime(id) { return toDetail((await anilist(DETAIL_QUERY, { id })).Media); }
+async function getAnime(id) {
+  const m = (await anilist(DETAIL_QUERY, { id })).Media;
+  const d = toDetail(m);
+  const relIds = ((m.relations && m.relations.edges) || []).filter((e) => e.node && e.node.type === 'ANIME').map((e) => e.node.id);
+  let entry = null;
+  try { entry = sync.upsertFromMedia(catalog, m, relIds); } catch (e) { console.error('Fiche du catalogue non enregistrée :', e.message); }
+  const announced = Number.isInteger(m.episodes) ? m.episodes : null;
+  d.kind = sync.kindOf(m.format); d.kindLabel = sync.kindLabel(d.kind);
+  d.titles = { en: (m.title && m.title.english) || null, romaji: (m.title && m.title.romaji) || null, ja: (m.title && m.title.native) || null };
+  d.episodesInfo = { announced, verifiedCount: 0, unverifiedCount: announced, episodes: [] };
+  d.catalog = { stored: !!entry, seriesId: entry ? entry.seriesId : null, manualFields: [] };
+  if (entry) {
+    const v = sync.effectiveView(entry);
+    d.title = v.title; d.titles = Object.assign({ en: null, romaji: null, ja: null }, v.titles); d.native = v.titles.ja || null; d.romaji = v.titles.romaji || null;
+    if (v.description) d.description = v.description;
+    ['cover', 'banner', 'genres', 'year', 'duration'].forEach((k) => { if (v.manualFields.includes(k) && v[k] != null) d[k] = v[k]; });
+    d.episodesInfo = schema.describeEpisodes(entry, catalog.list('episodes'), catalog.list('sources'));
+    d.catalog = { stored: true, seriesId: entry.seriesId, manualFields: v.manualFields };
+  }
+  return d;
+}
 
 // ---------- Salons ----------
 const clients = new Set(); // { res, room, uid, name }

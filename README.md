@@ -14,7 +14,7 @@ Aucun paquet à installer : il faut seulement Node.js 18 ou plus.
 
 | | Gratuit | Premium |
 |---|---|---|
-| Salons créés par semaine | 2 | illimité |
+| Salons créés par semaine | 3 | illimité |
 | Personnes par salon | 5 | 50 |
 | Animés dans ma liste | 20 | 500 |
 
@@ -69,3 +69,35 @@ Mots de passe hachés (scrypt), cookie de session HttpOnly, protection contre le
 - `server.js` : serveur (API, comptes, forfaits, temps réel, base de données).
 - `index.html`, `app.js`, `style.css`, `icon.svg`, `manifest.webmanifest` : interface.
 - `package.json`, `render.yaml` : configuration d'hébergement.
+
+## Catalogue indépendant : étape 1 (stockage, sauvegarde, restauration)
+
+- Le catalogue (séries, fiches, épisodes vérifiés, sources vidéo, fournisseurs) a sa propre base, séparée des comptes :
+  `catalog.json` en local, ou des tables Redis `wesh_c_*` avec Upstash. Aucune donnée existante n'est modifiée.
+- Une fiche n'est pas une preuve que des vidéos existent. Le nombre d'épisodes annoncé n'est jamais transformé en liste d'épisodes.
+- Un fournisseur vidéo ne peut être « approved » que si l'intégration officielle, l'intégration tierce et l'usage commercial sont confirmés.
+  Une source vidéo ne peut être activée que si ses droits sont « verified » et son fournisseur « approved ».
+  Vidmoly, YourUpload, Sibnet, Streamwish, Uqload et Sendvid sont « blocked » au départ.
+- Redis (Upstash) écrit sur disque, mais le plan gratuit n'a pas de copie de secours garantie et est limité à 500 000 commandes par mois.
+  La protection, c'est la sauvegarde : **Administration > Sauvegarde et restauration** (catalogue seul, ou complète avec les comptes).
+  La sauvegarde complète contient les mots de passe hachés : ne la partage pas.
+- Avant toute restauration, un instantané de sécurité est enregistré (« Revenir à l'instantané précédent »).
+- Au premier démarrage avec le catalogue, une copie unique des comptes est gardée (`wesh_db_pre_v1` ou `db.pre-v1.json`).
+
+## Mot de passe oublié
+
+- **Membre** : l'administrateur (Profil > Administration > « Mot de passe oublié d'un membre ») lui donne un mot de passe temporaire, affiché une seule fois.
+  Le membre se connecte avec, puis le change dans son profil (« Changer mon mot de passe »). Ses anciennes sessions sont fermées.
+- **Propriétaire / administrateur** : définis la variable `WESH_RECOVERY_CODE` dans Render (phrase secrète de 16 caractères ou plus),
+  puis utilise la page « Mot de passe oublié ? » (formulaire propriétaire). Retire la variable ensuite : tant qu'elle existe, quelqu'un qui la connaît peut reprendre ton compte.
+  Limites : 5 essais par heure et par IP. Un administrateur ne peut pas être réinitialisé par un autre administrateur.
+
+## Étape 2 : catalogue indépendant (séries, saisons, films, OAV, recherche FR/EN/JA)
+
+- Une fiche est enregistrée dans notre catalogue **seulement quand un utilisateur ouvre l'animé** (jamais de collecte en masse, maximum 5000 fiches).
+- Chaque fiche a un type (série TV, film, OAV, ONA, spécial, clip) et est rattachée à une série avec ses saisons, films et suites.
+- Les données AniList (« auto ») sont mises à jour, les corrections manuelles (« manual ») ne sont jamais effacées.
+- Le nombre d'épisodes d'AniList est un nombre **annoncé** : il ne crée aucun épisode vérifié.
+- La recherche cherche d'abord dans notre catalogue (titres français, synonymes, sans accents), puis chez AniList.
+- Les comptes administrateurs (pseudos de `WESH_ADMINS`) ont automatiquement les droits Premium.
+- Nouveau fichier à déposer sur GitHub : `catalog-sync.js`.
