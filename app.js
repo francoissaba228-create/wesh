@@ -213,11 +213,88 @@
   }
 
   // ---------- Fiche ----------
-  async function viewAnime(id) {
+  // ---------- Éditeur de fiche (administrateur) ----------
+  let editorOpen = false;
+  function adminEditor(a, id, rerender, notice) {
+    const box = h('section', { class: 'panel', id: 'ed-box', 'aria-label': 'Éditeur de la fiche' });
+    const toggle = h('button', { class: 'btn', type: 'button' }, editorOpen ? 'Fermer l\'éditeur' : 'Modifier la fiche (administrateur)');
+    const body = h('div', { class: 'stack', style: 'gap:16px' });
+    if (!editorOpen) body.hidden = true;
+    let loaded = false;
+    toggle.addEventListener('click', () => {
+      editorOpen = !editorOpen; body.hidden = !editorOpen; toggle.textContent = editorOpen ? 'Fermer l\'éditeur' : 'Modifier la fiche (administrateur)';
+      if (editorOpen && !loaded) load();
+    });
+    const field = (label, input, hint) => h('div', { class: 'field' }, h('label', { for: input.id }, label), input, hint ? h('div', { class: 'muted', style: 'font-size:12px' }, hint) : null);
+    const text = (idn, val, ph) => h('input', { id: idn, type: 'text', value: val || '', placeholder: ph || '', autocomplete: 'off', maxlength: '300' });
+    const num = (idn, val, ph) => h('input', { id: idn, type: 'number', inputmode: 'numeric', value: val == null ? '' : val, placeholder: ph || '' });
+    const area = (idn, val, ph) => { const t = h('textarea', { id: idn, placeholder: ph || '', maxlength: '4000', style: 'height:auto;min-height:120px;padding:12px 14px;line-height:1.4' }); t.value = val || ''; return t; };
+    const toast = () => h('div', { class: 'toast', role: 'status' });
+    async function send(path, payload, m, okTxt) {
+      m.textContent = 'Enregistrement…';
+      try { await api(path, 'POST', payload); editorOpen = true; await rerender(okTxt); }
+      catch (e) { m.textContent = e.message; }
+    }
+    async function load() {
+      body.replaceChildren(h('div', { class: 'muted' }, 'Chargement…'));
+      let v;
+      try { v = await api('/api/admin/entry?anime=' + id); } catch (e) { body.replaceChildren(h('div', { class: 'muted' }, e.message)); return; }
+      loaded = true;
+      const au = v.auto || {}, ma = v.manual || {};
+      const at = au.titles || {}, mt = ma.titles || {}, ad = (au.description || {}), md = (ma.description || {});
+      // 1. Corrections
+      const mC = toast();
+      const f = { fr: text('ed-fr', mt.fr, 'Ex. L\'Attaque des Titans'), en: text('ed-en', mt.en, at.en || ''), romaji: text('ed-ro', mt.romaji, at.romaji || ''), ja: text('ed-ja', mt.ja, at.ja || ''),
+        desc: area('ed-desc', md.fr, 'Résumé en français'), cover: text('ed-cover', ma.cover, 'https://… (laisser vide : image AniList)'), year: num('ed-year', ma.year, au.year ? String(au.year) : ''), season: num('ed-season', v.seasonNumber, 'Ex. 2') };
+      const saveBtn = h('button', { class: 'btn primary', type: 'button' }, 'Enregistrer les corrections');
+      saveBtn.addEventListener('click', () => send('/api/admin/entry', { anilistId: a.id, seasonNumber: f.season.value,
+        manual: { titles: { fr: f.fr.value, en: f.en.value, romaji: f.romaji.value, ja: f.ja.value }, description: { fr: f.desc.value }, cover: f.cover.value, year: f.year.value } }, mC, 'Corrections enregistrées.'));
+      const sec1 = h('div', { class: 'stack', style: 'gap:10px' }, h('h3', { style: 'font-size:16px' }, 'Corrections manuelles'),
+        h('div', { class: 'muted', style: 'font-size:13px' }, 'Un champ rempli remplace la valeur d\'AniList. Un champ vide retire la correction. Une mise à jour AniList ne l\'efface jamais.'),
+        field('Titre en français', f.fr), field('Titre en anglais', f.en, 'AniList : ' + (at.en || '—')), field('Titre romaji', f.romaji, 'AniList : ' + (at.romaji || '—')), field('Titre japonais', f.ja, 'AniList : ' + (at.ja || '—')),
+        field('Résumé en français', f.desc), field('Image (adresse https)', f.cover), field('Année', f.year, 'AniList : ' + (au.year || '—')), field('Numéro de saison', f.season, 'Laisse vide si ce n\'est pas une saison numérotée.'), saveBtn, mC);
+      // 2. Série
+      const mS = toast();
+      const tgt = num('ed-target', '', 'Numéro AniList de l\'autre animé');
+      const attach = h('button', { class: 'btn', type: 'button' }, 'Rattacher à sa série');
+      attach.addEventListener('click', () => send('/api/admin/series', { anilistId: a.id, action: 'attach', targetAnilistId: tgt.value }, mS, 'Fiche rattachée à la série.'));
+      let armSplit = false;
+      const split = h('button', { class: 'btn', type: 'button' }, 'Séparer dans une nouvelle série');
+      split.addEventListener('click', () => { if (!armSplit) { armSplit = true; split.textContent = 'Confirmer la séparation'; return; } send('/api/admin/series', { anilistId: a.id, action: 'split' }, mS, 'Fiche séparée dans une nouvelle série.'); });
+      const members = (v.members || []).length ? v.members.map((m) => h('li', {}, m.title + ' (n°' + m.id + ', ' + m.kindLabel + (m.seasonNumber != null ? ', saison ' + m.seasonNumber : '') + ')')) : [h('li', { class: 'muted' }, 'Aucune autre fiche dans cette série.')];
+      const sec2 = h('div', { class: 'stack', style: 'gap:10px' }, h('h3', { style: 'font-size:16px' }, 'Série et saisons'),
+        h('div', { class: 'muted', style: 'font-size:13px' }, 'Fiches de la même série dans ton catalogue (numéro AniList = le nombre à la fin de l\'adresse de la fiche) :'), h('ul', { style: 'margin:0;padding-left:20px' }, members),
+        field('Rattacher cette fiche à la série d\'un autre animé', tgt, 'Cet autre animé doit déjà avoir été ouvert dans l\'application.'), attach, split, mS);
+      // 3. Épisodes vérifiés
+      const mE = toast();
+      const from = num('ed-from', '', 'De'), to = num('ed-to', '', 'À (facultatif)'), basis = text('ed-basis', '', 'Ex. liste officielle sur la page de l\'éditeur');
+      const add = h('button', { class: 'btn primary', type: 'button' }, 'Déclarer ces épisodes vérifiés');
+      add.addEventListener('click', () => send('/api/admin/episodes', { anilistId: a.id, from: from.value, to: to.value || from.value, basis: basis.value }, mE, 'Épisodes vérifiés ajoutés.'));
+      const epList = (v.episodes || []).map((e) => {
+        let armed = false;
+        const del = h('button', { class: 'btn', type: 'button' }, 'Supprimer');
+        del.addEventListener('click', () => { if (!armed) { armed = true; del.textContent = 'Confirmer'; return; } send('/api/admin/episodes/delete', { anilistId: a.id, number: e.number }, mE, 'Épisode ' + e.number + ' supprimé.'); });
+        return h('div', { class: 'row', style: 'justify-content:space-between;align-items:center;gap:8px' },
+          h('span', { style: 'min-width:0;font-size:13px' }, h('b', {}, 'Épisode ' + e.number), ' · ' + e.basis), del);
+      });
+      const sec3 = h('div', { class: 'stack', style: 'gap:10px' }, h('h3', { style: 'font-size:16px' }, 'Épisodes vérifiés'),
+        h('div', { class: 'muted', style: 'font-size:13px' }, 'Déclare seulement des épisodes dont tu as vérifié l\'existence. La justification est obligatoire et reste visible uniquement des administrateurs.'),
+        field('Du numéro', from), field('Au numéro', to), field('Justification', basis), add, mE,
+        epList.length ? h('div', { class: 'stack', style: 'gap:8px' }, epList) : h('div', { class: 'muted', style: 'font-size:13px' }, 'Aucun épisode vérifié pour le moment.'));
+      body.replaceChildren(sec1, sec2, sec3);
+    }
+    if (editorOpen) load();
+    box.append(h('h2', { style: 'font-size:18px' }, 'Administration de la fiche'), notice ? h('div', { class: 'toast', role: 'status', style: 'color:var(--text);font-weight:600' }, '✓ ' + notice) : null, toggle, body);
+    return box;
+  }
+
+  async function viewAnime(id, notice) {
     mount(h('div', { class: 'empty', role: 'status' }, 'Chargement…'));
     let a;
     try { a = await api('/api/anime/' + id); }
     catch (e) { mount(h('div', { class: 'empty' }, h('p', {}, e.message), h('a', { class: 'btn primary', href: '#/catalogue' }, 'Retour au catalogue'))); return; }
+    try { await loadMe(); } catch (e) { /* visiteur */ }
+    const isAdm = !!(state.me && state.me.isAdmin);
     const total = a.totalEpisodes || 0;
     const ei = a.episodesInfo || {};
     const verified = new Map((ei.episodes || []).map((e) => [e.number, e]));
@@ -270,7 +347,7 @@
     const searchLinks = h('div', { class: 'stack', style: 'gap:8px' }, h('h2', { style: 'font-size:18px' }, 'Chercher sur les plateformes'),
       h('div', { class: 'row' }, SEARCH.map(([n, u]) => h('a', { class: 'btn', href: u, target: '_blank', rel: 'noopener noreferrer' }, n, icon('ext')))),
       h('div', { class: 'muted', style: 'font-size:12px' }, "Ouvre la recherche de cet animé sur chaque plateforme. Selon ton pays et ton abonnement, il peut ne pas y être."));
-    const REL = { PREQUEL: 'Avant', PARENT: 'Série principale', SEQUEL: 'Après', SIDE_STORY: 'Histoire parallèle', SPIN_OFF: 'Dérivé', ALTERNATIVE: 'Autre version', SUMMARY: 'Résumé' };
+    const REL = { PREQUEL: 'Avant', PARENT: 'Série principale', LINKED: 'Même série', SEQUEL: 'Après', SIDE_STORY: 'Histoire parallèle', SPIN_OFF: 'Dérivé', ALTERNATIVE: 'Autre version', SUMMARY: 'Résumé' };
     const SIDE = ['SPIN_OFF', 'SIDE_STORY', 'ALTERNATIVE', 'SUMMARY'];
     const GROUPS = [['Saisons et séries', (r) => r.kind === 'tv' && !SIDE.includes(r.relation)], ['Films', (r) => r.kind === 'movie'], ['OAV et ONA', (r) => r.kind === 'ova' || r.kind === 'ona'],
       ['Spéciaux et clips', (r) => r.kind === 'special' || r.kind === 'music'], ['Dérivés et histoires parallèles', (r) => r.kind === 'tv' && SIDE.includes(r.relation)]];
@@ -278,7 +355,7 @@
       const list = (a.related || []).filter(test).sort((x, y) => (x.year || 0) - (y.year || 0));
       if (!list.length) return null;
       return h('div', { class: 'stack', style: 'gap:6px' }, h('div', { class: 'muted', style: 'font-size:13px' }, label),
-        h('div', { class: 'row' }, list.map((r) => h('a', { class: 'btn', href: '#/anime/' + r.id }, r.title + (r.year ? ' (' + r.year + ')' : '') + ' · ' + (REL[r.relation] || '')))));
+        h('div', { class: 'row' }, list.map((r) => h('a', { class: 'btn', href: '#/anime/' + r.id }, r.title + (r.year ? ' (' + r.year + ')' : '') + ' · ' + (r.seasonNumber != null ? 'Saison ' + r.seasonNumber : (REL[r.relation] || ''))))));
     }).filter(Boolean);
     const seasons = relBlocks.length ? h('div', { class: 'stack', style: 'gap:8px' }, h('h2', { style: 'font-size:18px' }, 'Saisons, films et suites'), ...relBlocks) : null;
     const ti = a.titles || {};
@@ -333,7 +410,9 @@
         h('h2', { style: 'font-size:20px' }, 'Épisodes'),
         h('div', { class: 'muted', style: 'font-size:13px' }, epNote),
         verifiedNums.length ? h('div', { class: 'stack', style: 'gap:8px' }, h('h3', { style: 'font-size:16px' }, 'Épisodes vérifiés (' + verifiedNums.length + ')'), listBox(verifiedNums)) : null,
-        unverifiedNums.length ? h('div', { class: 'stack', style: 'gap:8px' }, h('h3', { style: 'font-size:16px' }, 'Annoncés, non vérifiés (' + unverifiedNums.length + ')'), unverBox) : null) : null));
+        unverifiedNums.length ? h('div', { class: 'stack', style: 'gap:8px' }, h('h3', { style: 'font-size:16px' }, 'Annoncés, non vérifiés (' + unverifiedNums.length + ')'), unverBox) : null) : null,
+      isAdm ? adminEditor(a, id, (okMsg) => viewAnime(id, okMsg), notice) : null));
+    if (notice) { const eb = document.getElementById('ed-box'); if (eb) eb.scrollIntoView(); }
   }
 
   // ---------- Temps réel et chat ----------

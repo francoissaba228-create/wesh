@@ -109,3 +109,12 @@ Mots de passe hachés (scrypt), cookie de session HttpOnly, protection contre le
 - Une source n'est visible du public que si elle est activée, que ses droits sont « verified » et que son fournisseur est « approved ». Un fournisseur repassé en « blocked » fait disparaître ses sources.
 - Supprimer un épisode vérifié supprime aussi ses sources. L'éditeur visuel pour l'administrateur arrive à l'étape 4.
 - Nouveau groupe « Dérivés et histoires parallèles » dans « Saisons, films et suites ».
+
+## Étape 4 : éditeur administrateur de la fiche
+
+- Sur chaque fiche, l'administrateur voit « Modifier la fiche (administrateur) » : corrections des titres (FR, EN, romaji, JA), résumé français, image, année, numéro de saison.
+- Un champ rempli remplace la valeur AniList ; un champ vide retire la correction. Les mises à jour AniList ne touchent jamais aux corrections.
+- Rattacher une fiche à la série d'un autre animé, ou la séparer dans une nouvelle série (les séries vides sont supprimées).
+- Déclarer ou supprimer des épisodes vérifiés (justification obligatoire, suppression en deux appuis).
+- API (administrateur seulement, limitée à 60 actions / 10 min) : `GET/POST /api/admin/entry`, `POST /api/admin/series`, `POST /api/admin/episodes`, `POST /api/admin/episodes/delete`.
+- Les adresses d'images doivent commencer par `https://`.

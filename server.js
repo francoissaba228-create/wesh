@@ -375,6 +375,11 @@ async function getAnime(id) {
     if (v.description) d.description = v.description;
     ['cover', 'banner', 'genres', 'year', 'duration'].forEach((k) => { if (v.manualFields.includes(k) && v[k] != null) d[k] = v[k]; });
     d.episodesInfo = sync.episodesView(catalog, entry);
+    d.seasonNumber = entry.seasonNumber;
+    // Les fiches rangées dans la même série (même rattachées à la main) s'ajoutent aux relations d'AniList.
+    const known = new Set(d.related.map((r) => r.id));
+    sync.seriesMembers(catalog, entry).forEach((mbr) => { if (!known.has(mbr.id)) d.related.push({ id: mbr.id, title: mbr.title, year: mbr.year, format: null, kind: mbr.kind, kindLabel: mbr.kindLabel, relation: 'LINKED' }); });
+    d.related.forEach((r) => { const e = catalog.get('entries', 'al-' + r.id); if (e && e.seasonNumber != null) r.seasonNumber = e.seasonNumber; });
     d.catalog = { stored: true, seriesId: entry.seriesId, manualFields: v.manualFields };
   }
   return d;
@@ -669,6 +674,33 @@ async function handleApi(req, res, url) {
         await applyBackup(backup);
         return json(res, 200, { ok: true, restored: summary });
       } catch (e) { return fail(res, 400, e.message); }
+    }
+    // Éditeur de fiche (étape 4) : corrections manuelles, séries, saison.
+    const entryIdFrom = (x) => { const n = Number(x); return Number.isInteger(n) && n >= 1 && n <= 99999999 ? 'al-' + n : null; };
+    if (p === '/api/admin/entry' && method === 'GET') {
+      const id = entryIdFrom(url.searchParams.get('anime'));
+      const entry = id ? catalog.get('entries', id) : null;
+      if (!entry) return fail(res, 404, 'Fiche introuvable dans le catalogue');
+      return json(res, 200, sync.adminView(catalog, entry));
+    }
+    if (p === '/api/admin/entry' && method === 'POST') {
+      if (!allow('edit:' + me.id, 60, 600000)) return fail(res, 429, 'Doucement');
+      let b; try { b = await readBody(req, 60000); } catch (e) { return fail(res, 400, 'Requête invalide'); }
+      const id = entryIdFrom(b.anilistId); if (!id) return fail(res, 400, "Numéro d'animé invalide");
+      try { const e = sync.editEntry(catalog, id, b); return json(res, 200, sync.adminView(catalog, e)); }
+      catch (e) { return fail(res, e.status || 400, e.message); }
+    }
+    if (p === '/api/admin/series' && method === 'POST') {
+      if (!allow('edit:' + me.id, 60, 600000)) return fail(res, 429, 'Doucement');
+      let b; try { b = await readBody(req); } catch (e) { return fail(res, 400, 'Requête invalide'); }
+      const id = entryIdFrom(b.anilistId); if (!id) return fail(res, 400, "Numéro d'animé invalide");
+      try {
+        let e;
+        if (b.action === 'attach') { const t = entryIdFrom(b.targetAnilistId); if (!t) return fail(res, 400, "Numéro de l'animé cible invalide"); e = sync.attachToSeries(catalog, id, t); }
+        else if (b.action === 'split') e = sync.splitFromSeries(catalog, id);
+        else return fail(res, 400, 'Action inconnue');
+        return json(res, 200, sync.adminView(catalog, e));
+      } catch (e) { return fail(res, e.status || 400, e.message); }
     }
     // Épisodes vérifiés : seul l'administrateur en déclare, toujours avec une justification.
     if (p === '/api/admin/episodes' && method === 'GET') {

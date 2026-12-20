@@ -192,4 +192,113 @@ function removeEpisode(catalog, entryId, number) {
   catalog.list('sources').filter((s) => s.entryId === entryId && s.episodeNumber === number).forEach((s) => catalog.del('sources', s.id));
 }
 
-module.exports = { visibleSources, episodesView, addEpisodes, removeEpisode, MAX_RANGE, MAX_ENTRIES, kindOf, kindLabel, fold, autoFromMedia, pickTitle, upsertFromMedia, linkSeries, effectiveView, searchLocal, localCard };
+// ---------- Éditeur administrateur (étape 4) ----------
+const bad = (msg, status) => { const e = new Error(msg); e.status = status || 400; return e; };
+const clean = (v, max) => String(v == null ? '' : v).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
+
+function needEntry(catalog, entryId) {
+  const entry = catalog.get('entries', entryId);
+  if (!entry) throw bad("Cette fiche n'est pas dans le catalogue : ouvre d'abord l'animé dans l'application.", 404);
+  return entry;
+}
+
+// Corrections manuelles. Un champ vide RETIRE la correction (la valeur AniList revient). Les données AniList ne sont jamais modifiées.
+function editEntry(catalog, entryId, body) {
+  const entry = needEntry(catalog, entryId);
+  const m = body && body.manual && typeof body.manual === 'object' ? body.manual : {};
+  const manual = JSON.parse(JSON.stringify(entry.manual || {}));
+  const setLangs = (key, langs, max, input) => {
+    if (input === undefined) return;
+    if (!input || typeof input !== 'object') throw bad('Format invalide : ' + key);
+    const cur = Object.assign({}, manual[key]);
+    langs.forEach((l) => {
+      if (input[l] === undefined) return;
+      const v = clean(input[l], max);
+      if (v) cur[l] = v; else delete cur[l];
+    });
+    if (Object.keys(cur).length) manual[key] = cur; else delete manual[key];
+  };
+  setLangs('titles', ['fr', 'en', 'ja', 'romaji'], 200, m.titles);
+  setLangs('description', ['fr', 'en'], 4000, m.description);
+  ['cover', 'banner'].forEach((k) => {
+    if (m[k] === undefined) return;
+    const v = clean(m[k], 600);
+    if (!v) delete manual[k];
+    else if (/^https:\/\/[^\s]+$/i.test(v)) manual[k] = v;
+    else throw bad('Adresse d\'image invalide : elle doit commencer par https://');
+  });
+  if (m.year !== undefined) {
+    const v = clean(m.year, 6);
+    if (!v) delete manual.year;
+    else { const n = Number(v); if (!Number.isInteger(n) || n < 1900 || n > 2100) throw bad('Année invalide (1900 à 2100)'); manual.year = n; }
+  }
+  let seasonNumber = entry.seasonNumber;
+  if (body.seasonNumber !== undefined) {
+    const v = clean(body.seasonNumber, 3);
+    if (!v) seasonNumber = null;
+    else { const n = Number(v); if (!Number.isInteger(n) || n < 0 || n > 99) throw bad('Numéro de saison invalide (0 à 99)'); seasonNumber = n; }
+  }
+  const next = schema.normalizeEntry(Object.assign({}, entry, { manual, seasonNumber }), entry);
+  catalog.put('entries', entryId, next);
+  return next;
+}
+
+function removeFromSeries(catalog, entry) {
+  const old = entry.seriesId ? catalog.get('series', entry.seriesId) : null;
+  if (!old) return;
+  const ids = old.entryIds.filter((x) => x !== entry.id);
+  if (ids.length) catalog.put('series', old.id, Object.assign({}, old, { entryIds: ids, updatedAt: Date.now() }));
+  else catalog.del('series', old.id);
+}
+
+// Rattache la fiche à la série d'une autre fiche du catalogue (corrige une erreur de regroupement).
+function attachToSeries(catalog, entryId, targetEntryId) {
+  const entry = needEntry(catalog, entryId);
+  if (entryId === targetEntryId) throw bad('Choisis une autre fiche');
+  const target = catalog.get('entries', targetEntryId);
+  if (!target || !target.seriesId || !catalog.get('series', target.seriesId)) throw bad("La fiche cible n'est pas dans le catalogue : ouvre d'abord cet animé dans l'application.", 404);
+  if (entry.seriesId === target.seriesId) return entry;
+  removeFromSeries(catalog, entry);
+  const series = catalog.get('series', target.seriesId);
+  catalog.put('series', series.id, Object.assign({}, series, { entryIds: series.entryIds.concat(entry.id), updatedAt: Date.now() }));
+  const next = Object.assign({}, entry, { seriesId: series.id, updatedAt: Date.now() });
+  catalog.put('entries', entry.id, next);
+  return next;
+}
+
+// Sépare la fiche dans une nouvelle série à elle seule.
+function splitFromSeries(catalog, entryId) {
+  const entry = needEntry(catalog, entryId);
+  const old = entry.seriesId ? catalog.get('series', entry.seriesId) : null;
+  if (old && old.entryIds.length <= 1) return entry;   // déjà seule
+  removeFromSeries(catalog, entry);
+  const eff = schema.effectiveEntry(entry);
+  const series = schema.normalizeSeries({ titles: eff.titles || {}, synonyms: eff.synonyms || [], entryIds: [entry.id] }, null);
+  catalog.put('series', series.id, series);
+  const next = Object.assign({}, entry, { seriesId: series.id, updatedAt: Date.now() });
+  catalog.put('entries', entry.id, next);
+  return next;
+}
+
+// Les autres fiches de la même série, pour l'affichage public.
+function seriesMembers(catalog, entry) {
+  const series = entry.seriesId ? catalog.get('series', entry.seriesId) : null;
+  if (!series) return [];
+  return series.entryIds.filter((id) => id !== entry.id).map((id) => catalog.get('entries', id)).filter((e) => e && e.anilistId).map((e) => {
+    const v = effectiveView(e);
+    return { id: e.anilistId, title: v.title, year: v.year, kind: e.kind, kindLabel: v.kindLabel, seasonNumber: e.seasonNumber };
+  });
+}
+
+// Vue complète pour l'éditeur : valeurs AniList (auto), corrections (manual), série, épisodes vérifiés avec justification.
+function adminView(catalog, entry) {
+  const v = effectiveView(entry);
+  return {
+    entry: entry.id, anilistId: entry.anilistId, kind: entry.kind, seasonNumber: entry.seasonNumber,
+    auto: entry.auto, manual: entry.manual || {}, effective: { title: v.title, titles: v.titles },
+    seriesId: entry.seriesId, members: seriesMembers(catalog, entry),
+    episodes: catalog.list('episodes').filter((e) => e.entryId === entry.id).sort((a, b) => a.number - b.number)
+  };
+}
+
+module.exports = { editEntry, attachToSeries, splitFromSeries, seriesMembers, adminView, visibleSources, episodesView, addEpisodes, removeEpisode, MAX_RANGE, MAX_ENTRIES, kindOf, kindLabel, fold, autoFromMedia, pickTitle, upsertFromMedia, linkSeries, effectiveView, searchLocal, localCard };
