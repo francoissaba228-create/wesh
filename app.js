@@ -74,7 +74,7 @@
   function cardLink(a) {
     return h('a', { class: 'card', href: '#/anime/' + a.id }, poster(a, true), h('span', { class: 't' }, a.title), h('span', { class: 'muted', style: 'font-size:12px' }, meta(a)));
   }
-  function planBadge(u) { return h('span', { class: 'plan-badge' + (u.plan === 'premium' ? ' premium' : '') }, u.plan === 'premium' ? 'PREMIUM' : 'GRATUIT'); }
+  function planBadge(u) { return h('span', { class: 'plan-badge' + (u.plan === 'premium' ? ' premium' : '') }, u.isAdmin ? 'ADMIN' : u.plan === 'premium' ? 'PREMIUM' : 'GRATUIT'); }
 
   // ---------- Compte ----------
   function updateNav() {
@@ -456,7 +456,7 @@
         h('div', {}, h('h1', { style: 'font-size:26px' }, u.username), h('div', { class: 'row', style: 'gap:8px' }, planBadge(u), h('span', { class: 'muted', style: 'font-size:13px' }, 'Membre depuis le ' + dateFr(u.createdAt))))),
       mustBanner,
       u.bio ? h('p', { style: 'margin:0' }, u.bio) : null,
-      h('section', { class: 'panel' }, h('h2', { style: 'font-size:18px' }, u.plan === 'premium' ? 'Forfait premium' : 'Forfait gratuit'),
+      h('section', { class: 'panel' }, h('h2', { style: 'font-size:18px' }, u.isAdmin ? 'Forfait administrateur' : u.plan === 'premium' ? 'Forfait premium' : 'Forfait gratuit'),
         u.plan === 'premium' && u.premiumUntil ? h('div', { class: 'muted' }, 'Actif jusqu\'au ' + dateFr(u.premiumUntil)) : null,
         h('ul', { style: 'margin:0;padding-left:20px' }, usage.map((t) => h('li', {}, t))),
         u.plan === 'premium' ? null : h('div', { class: 'row' }, h('a', { class: 'btn primary', href: '#/premium' }, 'Passer premium'))),

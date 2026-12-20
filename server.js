@@ -189,14 +189,14 @@ async function checkPassword(user, pw) {
   const a = Buffer.from(hash, 'hex'), b = Buffer.from(user.hash, 'hex');
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
-function isPremium(u) { return u.plan === 'premium' && (!u.premiumUntil || u.premiumUntil > Date.now()); }
+function isPremium(u) { return isAdmin(u) || (u.plan === 'premium' && (!u.premiumUntil || u.premiumUntil > Date.now())); }
 function planOf(u) { return isPremium(u) ? 'premium' : 'free'; }
 function isAdmin(u) { return ADMINS.size ? ADMINS.has(u.username.toLowerCase()) : u.founder === true; }
 function publicUser(u) {
   const plan = planOf(u);
   const weekAgo = Date.now() - 7 * DAY;
   return {
-    id: u.id, username: u.username, bio: u.bio || '', plan, premiumUntil: plan === 'premium' ? u.premiumUntil || null : null,
+    id: u.id, username: u.username, bio: u.bio || '', plan, premiumUntil: plan === 'premium' && !isAdmin(u) ? u.premiumUntil || null : null,
     isAdmin: isAdmin(u), favorites: u.favorites.length, limits: LIMITS[plan], mustChange: u.mustChange === true,
     roomsThisWeek: u.roomsCreated.filter((t) => t > weekAgo).length, createdAt: u.createdAt
   };
