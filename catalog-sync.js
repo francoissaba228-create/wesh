@@ -142,4 +142,54 @@ function localCard(entry) {
     year: v.year, genres: v.genres, format: entry.kind, kind: entry.kind, kindLabel: v.kindLabel, status: v.status, fromCatalog: true };
 }
 
-module.exports = { MAX_ENTRIES, kindOf, kindLabel, fold, autoFromMedia, pickTitle, upsertFromMedia, linkSeries, effectiveView, searchLocal, localCard };
+// ---------- Épisodes vérifiés et sources (étape 3) ----------
+const MAX_RANGE = 500;
+
+// Sources que le public peut voir : activée + droits vérifiés + fournisseur approuvé + simple lien https.
+// Un fournisseur repassé en « bloqué » fait disparaître ses sources immédiatement.
+function visibleSources(catalog, entryId, number) {
+  return catalog.list('sources')
+    .filter((s) => s.entryId === entryId && s.episodeNumber === number && s.enabled === true && s.rights && s.rights.status === 'verified' && s.kind === 'external' && /^https:\/\//i.test(s.ref || ''))
+    .map((s) => ({ s, p: catalog.get('providers', s.providerId) }))
+    .filter((x) => x.p && x.p.status === 'approved')
+    .map((x) => ({ providerId: x.s.providerId, label: x.p.label, url: x.s.ref, language: x.s.language || null, subtitles: x.s.subtitles || null, quality: x.s.quality || null }));
+}
+
+// Ce que la fiche affiche : annoncé / vérifié séparés, et pour chaque épisode vérifié ses sources (ou « aucune »).
+function episodesView(catalog, entry) {
+  const base = schema.describeEpisodes(entry, catalog.list('episodes'), catalog.list('sources'));
+  const eps = base.episodes.map((e) => {
+    const sources = visibleSources(catalog, entry.id, e.number);
+    return { number: e.number, title: e.title, airedAt: e.airedAt, hasSource: sources.length > 0, sources };
+  });
+  return { announced: base.announced, verifiedCount: base.verifiedCount, unverifiedCount: base.unverifiedCount, episodes: eps, sourceCount: eps.filter((e) => e.hasSource).length };
+}
+
+// L'admin déclare des épisodes vérifiés (un numéro ou une plage) avec une justification obligatoire.
+function addEpisodes(catalog, entryId, opts, adminName) {
+  const entry = catalog.get('entries', entryId);
+  if (!entry) { const e = new Error("Cette fiche n'est pas dans le catalogue : ouvre d'abord l'animé dans l'application."); e.status = 404; throw e; }
+  const from = Number(opts.from != null ? opts.from : opts.number), to = Number(opts.to != null ? opts.to : from);
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || to < from || to > 20000) { const e = new Error('Numéros d\'épisodes invalides'); e.status = 400; throw e; }
+  if (to - from + 1 > MAX_RANGE) { const e = new Error('Maximum ' + MAX_RANGE + ' épisodes à la fois'); e.status = 400; throw e; }
+  const basis = String(opts.basis || '').trim();
+  if (!basis) { const e = new Error('Justification obligatoire : d\'où vient cette liste d\'épisodes ?'); e.status = 400; throw e; }
+  const eps = [];
+  for (let n = from; n <= to; n++) {
+    const prev = catalog.get('episodes', entryId + ':' + n);
+    try { eps.push(schema.normalizeEpisode({ entryId, number: n, origin: 'admin', basis: (basis + ' (par ' + adminName + ')').slice(0, 300), title: n === from && from === to ? opts.title : undefined, airedAt: n === from && from === to ? opts.airedAt : undefined }, prev)); }
+    catch (err) { err.status = 400; throw err; }
+  }
+  eps.forEach((ep) => catalog.put('episodes', ep.id, ep));
+  return eps.length;
+}
+
+function removeEpisode(catalog, entryId, number) {
+  const id = entryId + ':' + number;
+  if (!catalog.get('episodes', id)) { const e = new Error('Épisode introuvable'); e.status = 404; throw e; }
+  catalog.del('episodes', id);
+  // Sans épisode vérifié, ses sources n'ont plus de raison d'être.
+  catalog.list('sources').filter((s) => s.entryId === entryId && s.episodeNumber === number).forEach((s) => catalog.del('sources', s.id));
+}
+
+module.exports = { visibleSources, episodesView, addEpisodes, removeEpisode, MAX_RANGE, MAX_ENTRIES, kindOf, kindLabel, fold, autoFromMedia, pickTitle, upsertFromMedia, linkSeries, effectiveView, searchLocal, localCard };

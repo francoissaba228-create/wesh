@@ -101,3 +101,11 @@ Mots de passe hachés (scrypt), cookie de session HttpOnly, protection contre le
 - La recherche cherche d'abord dans notre catalogue (titres français, synonymes, sans accents), puis chez AniList.
 - Les comptes administrateurs (pseudos de `WESH_ADMINS`) ont automatiquement les droits Premium.
 - Nouveau fichier à déposer sur GitHub : `catalog-sync.js`.
+
+## Étape 3 : épisodes vérifiés et indicateur « aucune source »
+
+- Un épisode n'est « vérifié » que si l'administrateur l'a déclaré (`POST /api/admin/episodes`) avec une justification obligatoire. Le nombre annoncé par AniList ne crée aucun épisode vérifié.
+- La fiche sépare « Épisodes vérifiés » et « Annoncés, non vérifiés » ; chaque épisode vérifié indique « Source disponible » ou « Aucune source vidéo ».
+- Une source n'est visible du public que si elle est activée, que ses droits sont « verified » et que son fournisseur est « approved ». Un fournisseur repassé en « blocked » fait disparaître ses sources.
+- Supprimer un épisode vérifié supprime aussi ses sources. L'éditeur visuel pour l'administrateur arrive à l'étape 4.
+- Nouveau groupe « Dérivés et histoires parallèles » dans « Saisons, films et suites ».

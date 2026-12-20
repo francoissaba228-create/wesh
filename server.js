@@ -367,14 +367,14 @@ async function getAnime(id) {
   const announced = Number.isInteger(m.episodes) ? m.episodes : null;
   d.kind = sync.kindOf(m.format); d.kindLabel = sync.kindLabel(d.kind);
   d.titles = { en: (m.title && m.title.english) || null, romaji: (m.title && m.title.romaji) || null, ja: (m.title && m.title.native) || null };
-  d.episodesInfo = { announced, verifiedCount: 0, unverifiedCount: announced, episodes: [] };
+  d.episodesInfo = { announced, verifiedCount: 0, unverifiedCount: announced, episodes: [], sourceCount: 0 };
   d.catalog = { stored: !!entry, seriesId: entry ? entry.seriesId : null, manualFields: [] };
   if (entry) {
     const v = sync.effectiveView(entry);
     d.title = v.title; d.titles = Object.assign({ en: null, romaji: null, ja: null }, v.titles); d.native = v.titles.ja || null; d.romaji = v.titles.romaji || null;
     if (v.description) d.description = v.description;
     ['cover', 'banner', 'genres', 'year', 'duration'].forEach((k) => { if (v.manualFields.includes(k) && v[k] != null) d[k] = v[k]; });
-    d.episodesInfo = schema.describeEpisodes(entry, catalog.list('episodes'), catalog.list('sources'));
+    d.episodesInfo = sync.episodesView(catalog, entry);
     d.catalog = { stored: true, seriesId: entry.seriesId, manualFields: v.manualFields };
   }
   return d;
@@ -669,6 +669,28 @@ async function handleApi(req, res, url) {
         await applyBackup(backup);
         return json(res, 200, { ok: true, restored: summary });
       } catch (e) { return fail(res, 400, e.message); }
+    }
+    // Épisodes vérifiés : seul l'administrateur en déclare, toujours avec une justification.
+    if (p === '/api/admin/episodes' && method === 'GET') {
+      const id = String(url.searchParams.get('anime') || '').replace(/\D/g, '').slice(0, 8);
+      const entry = id ? catalog.get('entries', 'al-' + id) : null;
+      if (!entry) return fail(res, 404, 'Fiche introuvable dans le catalogue');
+      return json(res, 200, { entry: entry.id, episodes: catalog.list('episodes').filter((e) => e.entryId === entry.id).sort((a, b) => a.number - b.number) });
+    }
+    if (p === '/api/admin/episodes' && method === 'POST') {
+      if (!allow('eps:' + me.id, 60, 600000)) return fail(res, 429, 'Doucement');
+      let b; try { b = await readBody(req); } catch (e) { return fail(res, 400, 'Requête invalide'); }
+      const aid = Number(b.anilistId);
+      if (!Number.isInteger(aid) || aid < 1) return fail(res, 400, "Numéro d'animé invalide");
+      try { const n = sync.addEpisodes(catalog, 'al-' + aid, b, me.username); return json(res, 200, { ok: true, added: n }); }
+      catch (e) { return fail(res, e.status || 400, e.message); }
+    }
+    if (p === '/api/admin/episodes/delete' && method === 'POST') {
+      let b; try { b = await readBody(req); } catch (e) { return fail(res, 400, 'Requête invalide'); }
+      const aid = Number(b.anilistId), num = Number(b.number);
+      if (!Number.isInteger(aid) || aid < 1 || !Number.isInteger(num) || num < 0) return fail(res, 400, 'Paramètres invalides');
+      try { sync.removeEpisode(catalog, 'al-' + aid, num); return json(res, 200, { ok: true }); }
+      catch (e) { return fail(res, e.status || 400, e.message); }
     }
     if (p === '/api/admin/requests' && method === 'GET') {
       return json(res, 200, db.requests.filter((r) => r.status === 'open').map((r) => Object.assign({}, r, { already: db.users[r.uid] ? planOf(db.users[r.uid]) : null })));

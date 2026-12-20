@@ -219,18 +219,43 @@
     try { a = await api('/api/anime/' + id); }
     catch (e) { mount(h('div', { class: 'empty' }, h('p', {}, e.message), h('a', { class: 'btn primary', href: '#/catalogue' }, 'Retour au catalogue'))); return; }
     const total = a.totalEpisodes || 0;
-    let shown = 50;
-    const epsBox = h('div', { class: 'eps' });
-    const moreBtn = h('button', { class: 'btn', type: 'button', onclick: () => { shown += 100; renderEps(); } }, "Afficher plus d'épisodes");
-    function renderEps() {
-      const n = Math.min(shown, total);
-      const rows = [];
-      for (let i = 1; i <= n; i++) {
-        rows.push(h('a', { class: 'ep', href: '#/salon/' + a.id + '-' + i }, h('span', { class: 'n' }, i), h('span', { style: 'flex:1' }, 'Épisode ' + i),
-          a.duration ? h('span', { class: 'muted', style: 'font-size:13px' }, a.duration + ' min') : null));
+    const ei = a.episodesInfo || {};
+    const verified = new Map((ei.episodes || []).map((e) => [e.number, e]));
+    const badge = (txt, tone) => h('span', { style: 'font-size:12px;font-weight:600;border-radius:999px;padding:3px 10px;white-space:nowrap;' + (tone === 'ok' ? 'background:#1f4d3a;color:#bdf5d8' : tone === 'warn' ? 'background:var(--line);color:var(--text)' : 'border:1px dashed var(--line);color:var(--muted)') }, txt);
+    function epRow(i) {
+      const v = verified.get(i);
+      const row = h('a', { class: 'ep', href: '#/salon/' + a.id + '-' + i }, h('span', { class: 'n' }, i),
+        h('span', { style: 'flex:1;min-width:0' }, (v && v.title && (v.title.fr || v.title.en || v.title.romaji)) || 'Épisode ' + i),
+        v ? (v.hasSource ? badge('Source disponible', 'ok') : badge('Aucune source vidéo', 'warn')) : badge('Non vérifié', 'none'));
+      if (v && v.hasSource) {
+        return h('div', { class: 'stack', style: 'gap:6px' }, row,
+          h('div', { class: 'row' }, v.sources.map((s) => h('a', { class: 'btn', href: safeUrl(s.url), target: '_blank', rel: 'noopener noreferrer' }, s.label + (s.language ? ' · ' + s.language : ''), icon('ext')))));
       }
-      epsBox.replaceChildren(...rows, ...(n < total ? [moreBtn] : []));
+      return row;
     }
+    function listBox(numbers) {
+      let shown = 50;
+      const box = h('div', { class: 'eps' });
+      const more = h('button', { class: 'btn', type: 'button', onclick: () => { shown += 100; paint(); } }, "Afficher plus d'épisodes");
+      function paint() {
+        const n = Math.min(shown, numbers.length);
+        box.replaceChildren(...numbers.slice(0, n).map(epRow), ...(n < numbers.length ? [more] : []));
+      }
+      paint();
+      return box;
+    }
+    const verifiedNums = [...verified.keys()].sort((x, y) => x - y);
+    const unverifiedNums = []; for (let i = 1; i <= total; i++) if (!verified.has(i)) unverifiedNums.push(i);
+    const unverBox = h('div', { class: 'stack', style: 'gap:10px' });
+    function showUnver() { unverBox.replaceChildren(listBox(unverifiedNums)); }
+    const unverToggle = h('button', { class: 'btn', type: 'button', onclick: () => { unverToggle.remove(); showUnver(); } }, 'Voir les ' + unverifiedNums.length + ' épisodes annoncés (non vérifiés)');
+    if (!verifiedNums.length) showUnver(); else unverBox.append(unverToggle);
+    const sourceLine = ei.sourceCount > 0
+      ? h('span', { class: 'pill', style: 'background:#1f4d3a;color:#bdf5d8' }, ei.sourceCount + ' épisode' + (ei.sourceCount > 1 ? 's' : '') + ' avec source')
+      : h('span', { class: 'pill', style: 'border:1px dashed var(--muted);background:transparent;color:var(--muted)' }, 'Aucune source vidéo');
+    const epNote = ei.announced != null
+      ? 'Nombre annoncé : ' + ei.announced + ' · épisodes vérifiés : ' + (ei.verifiedCount || 0) + '. Seuls les épisodes « vérifiés » ont été contrôlés par l\'administrateur. Les autres suivent le nombre annoncé : ils ne prouvent pas qu\'une vidéo existe.'
+      : 'Nombre d\'épisodes non annoncé : aucune liste vérifiée pour le moment.';
     const links = a.watch.length
       ? a.watch.map((l) => h('a', { class: 'btn', href: safeUrl(l.url), target: '_blank', rel: 'noopener noreferrer' }, l.site, icon('ext')))
       : [h('span', { class: 'muted' }, "Aucune plateforme officielle n'est indiquée pour cet animé.")];
@@ -246,9 +271,11 @@
       h('div', { class: 'row' }, SEARCH.map(([n, u]) => h('a', { class: 'btn', href: u, target: '_blank', rel: 'noopener noreferrer' }, n, icon('ext')))),
       h('div', { class: 'muted', style: 'font-size:12px' }, "Ouvre la recherche de cet animé sur chaque plateforme. Selon ton pays et ton abonnement, il peut ne pas y être."));
     const REL = { PREQUEL: 'Avant', PARENT: 'Série principale', SEQUEL: 'Après', SIDE_STORY: 'Histoire parallèle', SPIN_OFF: 'Dérivé', ALTERNATIVE: 'Autre version', SUMMARY: 'Résumé' };
-    const GROUPS = [['Saisons et séries', ['tv']], ['Films', ['movie']], ['OAV et ONA', ['ova', 'ona']], ['Spéciaux et clips', ['special', 'music']]];
-    const relBlocks = GROUPS.map(([label, kinds]) => {
-      const list = (a.related || []).filter((r) => kinds.includes(r.kind)).sort((x, y) => (x.year || 0) - (y.year || 0));
+    const SIDE = ['SPIN_OFF', 'SIDE_STORY', 'ALTERNATIVE', 'SUMMARY'];
+    const GROUPS = [['Saisons et séries', (r) => r.kind === 'tv' && !SIDE.includes(r.relation)], ['Films', (r) => r.kind === 'movie'], ['OAV et ONA', (r) => r.kind === 'ova' || r.kind === 'ona'],
+      ['Spéciaux et clips', (r) => r.kind === 'special' || r.kind === 'music'], ['Dérivés et histoires parallèles', (r) => r.kind === 'tv' && SIDE.includes(r.relation)]];
+    const relBlocks = GROUPS.map(([label, test]) => {
+      const list = (a.related || []).filter(test).sort((x, y) => (x.year || 0) - (y.year || 0));
       if (!list.length) return null;
       return h('div', { class: 'stack', style: 'gap:6px' }, h('div', { class: 'muted', style: 'font-size:13px' }, label),
         h('div', { class: 'row' }, list.map((r) => h('a', { class: 'btn', href: '#/anime/' + r.id }, r.title + (r.year ? ' (' + r.year + ')' : '') + ' · ' + (REL[r.relation] || '')))));
@@ -257,10 +284,6 @@
     const ti = a.titles || {};
     const otherTitles = [['Français', ti.fr], ['Anglais', ti.en], ['Romaji', ti.romaji], ['Japonais', ti.ja]].filter(([, v]) => v && v !== a.title);
     const titlesBox = otherTitles.length ? h('div', { class: 'muted', style: 'font-size:13px' }, otherTitles.map(([l, v], i) => h('div', {}, l + ' : ' + v))) : null;
-    const ei = a.episodesInfo || {};
-    const epNote = ei.announced != null
-      ? 'Nombre annoncé : ' + ei.announced + ' · épisodes vérifiés : ' + (ei.verifiedCount || 0) + '. La liste ci-dessous suit le nombre annoncé : elle n\'est pas encore vérifiée et ne prouve pas qu\'une vidéo existe.'
-      : 'Nombre d\'épisodes non annoncé : aucune liste vérifiée pour le moment.';
     const favMsg = h('div', { class: 'alert', role: 'alert' });
     const favBtn = h('button', { class: 'btn', type: 'button' });
     function paintFav() { favBtn.textContent = state.favIds.has(a.id) ? 'Dans ma liste ✓' : 'Ajouter à ma liste'; favBtn.setAttribute('aria-pressed', String(state.favIds.has(a.id))); }
@@ -285,6 +308,7 @@
     const pills = [];
     a.genres.slice(0, 4).forEach((g) => pills.push(h('span', { class: 'pill' }, g)));
     if (a.kindLabel) pills.push(h('span', { class: 'pill' }, a.kindLabel));
+    pills.push(sourceLine);
     if (a.year) pills.push(h('span', { class: 'pill' }, a.year));
     if (a.studio) pills.push(h('span', { class: 'pill' }, a.studio));
     const rest = meta(a).replace(a.kindLabel || '', '').replace(/^ · /, ''); if (rest) pills.push(h('span', { class: 'pill' }, rest));
@@ -305,8 +329,11 @@
           total ? h('div', { class: 'row' }, h('a', { class: 'btn primary', href: '#/salon/' + a.id + '-1' }, icon('play'), 'Ouvrir un salon (épisode 1)'))
             : h('form', { class: 'row', onsubmit: (e) => { e.preventDefault(); location.hash = '#/salon/' + a.id + '-' + Math.max(1, Math.min(99999, parseInt(epNum.value, 10) || 1)); } },
               h('label', { class: 'muted' }, 'Épisode '), epNum, h('button', { class: 'btn primary', type: 'submit' }, icon('play'), 'Ouvrir un salon')))),
-      total ? h('section', { class: 'stack', style: 'gap:10px' }, h('h2', { style: 'font-size:20px' }, 'Épisodes (' + total + ')'), h('div', { class: 'muted', style: 'font-size:13px' }, epNote), epsBox) : null));
-    if (total) renderEps();
+      (total || verifiedNums.length) ? h('section', { class: 'stack', style: 'gap:12px' },
+        h('h2', { style: 'font-size:20px' }, 'Épisodes'),
+        h('div', { class: 'muted', style: 'font-size:13px' }, epNote),
+        verifiedNums.length ? h('div', { class: 'stack', style: 'gap:8px' }, h('h3', { style: 'font-size:16px' }, 'Épisodes vérifiés (' + verifiedNums.length + ')'), listBox(verifiedNums)) : null,
+        unverifiedNums.length ? h('div', { class: 'stack', style: 'gap:8px' }, h('h3', { style: 'font-size:16px' }, 'Annoncés, non vérifiés (' + unverifiedNums.length + ')'), unverBox) : null) : null));
   }
 
   // ---------- Temps réel et chat ----------
