@@ -284,7 +284,7 @@
       body.replaceChildren(sec1, sec2, sec3);
     }
     if (editorOpen) load();
-    box.append(h('h2', { style: 'font-size:18px' }, 'Administration de la fiche'), notice ? h('div', { class: 'toast', role: 'status', style: 'color:var(--text);font-weight:600' }, '✓ ' + notice) : null, toggle, body);
+    box.append(...[h('h2', { style: 'font-size:18px' }, 'Administration de la fiche'), notice ? h('div', { class: 'toast', role: 'status', style: 'color:var(--text);font-weight:600' }, '✓ ' + notice) : null, toggle, body].filter(Boolean));
     return box;
   }
 
